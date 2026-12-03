@@ -4,19 +4,19 @@ services:
     container_name: aigame-v6-postgres
     restart: always
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
-      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+      POSTGRES_USER: aigame
+      POSTGRES_PASSWORD: aigame_prod_pass
+      POSTGRES_DB: aigame_v6
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER is required} -d ${POSTGRES_DB:?POSTGRES_DB is required}"]
+      test: ["CMD-SHELL", "pg_isready -U aigame -d aigame_v6"]
       interval: 5s
       timeout: 3s
       retries: 10
 
   api:
-    image: ${API_IMAGE:?API_IMAGE is required}
+    image: 15688463267/ai-game-platform-v6-api:latest
     container_name: aigame-v6-api
     restart: always
     env_file:
@@ -26,11 +26,11 @@ services:
         condition: service_healthy
 
   web:
-    image: ${WEB_IMAGE:?WEB_IMAGE is required}
+    image: 15688463267/ai-game-platform-v6-web:latest
     container_name: aigame-v6-web
     restart: always
     ports:
-      - "127.0.0.1:${WEB_LOCAL_PORT:?WEB_LOCAL_PORT is required}:80"
+      - "127.0.0.1:18080:80"
     depends_on:
       - api
 
