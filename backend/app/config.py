@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     session_cookie: str
     session_ttl_seconds: int
 
-    # Aliyun Agent Sandbox (Beijing)
+    # Sandbox
     aliyun_region: str
     fcsandbox_team_id: str
     e2b_api_key: str
@@ -40,14 +40,14 @@ class Settings(BaseSettings):
     sandbox_workspace_dir: str
     sandbox_game_port: int
 
-    # Aliyun OSS (Beijing)
+    # OSS
     oss_endpoint: str
     oss_bucket: str
     oss_access_key_id: str
     oss_access_key_secret: str
     oss_prefix: str
 
-    # Game PostgreSQL (Beijing standalone)
+    # Game DB
     pg_admin_host: str
     pg_admin_port: int
     pg_admin_user: str
@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     game_db_sslmode: str
     game_db_password_master_secret: str
 
-    # Tencent CloudBase CloudRun
+    # CloudBase
     tencent_secret_id: str
     tencent_secret_key: str
     tcb_env_id: str
