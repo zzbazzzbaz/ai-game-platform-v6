@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 
 class GameDbService:
-    """开通/获取游戏专属香港 PG 数据库连接串，并自动注入存活沙盒的 .env。"""
+    """开通/获取游戏专属北京独立 PG 数据库连接串，并自动注入存活沙盒的 .env。"""
 
     def __init__(
         self,

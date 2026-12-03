@@ -17,7 +17,7 @@ def game_sid(game_id: uuid.UUID | str) -> str:
 
 
 class GamePgClient:
-    """香港游戏业务 PostgreSQL 管理员驱动（按游戏隔离建库与授权）。"""
+    """北京独立游戏业务 PostgreSQL 管理员驱动（按游戏隔离建库与授权）。"""
 
     def _derive_password(self, game_id: uuid.UUID) -> str:
         digest = hmac.new(
@@ -50,7 +50,7 @@ class GamePgClient:
             dbname=settings.pg_admin_db,
             user=settings.pg_admin_user,
             password=settings.pg_admin_password,
-            sslmode="require",
+            sslmode=settings.game_db_sslmode,
             connect_timeout=15,
             autocommit=True,
         ) as admin_conn:
@@ -90,7 +90,7 @@ class GamePgClient:
             dbname=dbname,
             user=settings.pg_admin_user,
             password=settings.pg_admin_password,
-            sslmode="require",
+            sslmode=settings.game_db_sslmode,
             connect_timeout=15,
             autocommit=True,
         ) as game_conn:
