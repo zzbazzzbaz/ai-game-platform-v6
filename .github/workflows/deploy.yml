@@ -9,6 +9,7 @@ on:
       - "sandbox/assets/skills/**"
       - "docker-compose.prod.yml"
       - ".github/workflows/deploy.yml"
+      - "scripts/remote-deploy.sh"
   workflow_dispatch:
 
 permissions:
@@ -78,6 +79,8 @@ jobs:
           sshpass -p "$SERVER_PASSWORD" scp $SSH_OPTS /tmp/prod.env "$SERVER_USER@$SERVER_HOST:$DEPLOY_DIR/.env.incoming"
           rm -f /tmp/prod.env
 
+          sshpass -p "$SERVER_PASSWORD" scp $SSH_OPTS scripts/remote-deploy.sh "$SERVER_USER@$SERVER_HOST:$DEPLOY_DIR/remote-deploy.sh"
+
           sshpass -p "$SERVER_PASSWORD" ssh $SSH_OPTS "$SERVER_USER@$SERVER_HOST" "
             set -e
             cd $DEPLOY_DIR
@@ -91,22 +94,5 @@ jobs:
               mv .env.incoming .env
             fi
             chmod 600 .env
-
-            for attempt in 1 2 3; do
-              docker compose pull && break
-              echo \"docker compose pull attempt \$attempt failed, retrying in 5s...\"
-              sleep 5
-            done
-            docker compose up -d --force-recreate --remove-orphans
-            docker image prune -f >/dev/null 2>&1 || true
-
-            for i in \$(seq 1 30); do
-              if curl -fsS http://127.0.0.1:18080/api/health >/dev/null 2>&1; then
-                echo 'Health check passed!'
-                exit 0
-              fi
-              sleep 2
-            done
-            docker compose logs --tail=50
-            exit 1
+            bash remote-deploy.sh
           "

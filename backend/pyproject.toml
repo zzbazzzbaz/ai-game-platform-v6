@@ -17,6 +17,7 @@ dependencies = [
     "tencentcloud-sdk-python-common>=3.0.1000",
     "tencentcloud-sdk-python-tcb>=3.0.1000",
     "tencentcloud-sdk-python-tcbr>=3.0.1000",
+    "alembic>=1.20.1",
 ]
 
 [tool.uv]

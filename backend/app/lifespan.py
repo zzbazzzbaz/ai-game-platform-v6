@@ -11,7 +11,7 @@ from sqlalchemy import update
 
 from app.agent.runtime import GameAgentRuntime
 from app.infra.cloudbase import CloudBaseClient
-from app.infra.database import async_session_factory, close_db, init_db
+from app.infra.database import async_session_factory, close_db
 from app.infra.game_pg import GamePgClient
 from app.infra.oss import OssClient
 from app.infra.sandbox import SandboxClient
@@ -39,7 +39,6 @@ async def _fail_interrupted_deployments() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    await init_db()
     await _fail_interrupted_deployments()
 
     oss_client = OssClient()

@@ -1,4 +1,7 @@
-.PHONY: db-up db-down install dev-api dev-ui build lint
+.PHONY: db-migrate db-revision db-up db-down install dev-api dev-ui build lint
+
+db-migrate:
+	cd backend && uv run alembic upgrade head
 
 db-up:
 	docker compose up -d
@@ -10,7 +13,7 @@ install:
 	cd backend && uv sync
 	cd frontend && npm install
 
-dev-api:
+dev-api: db-migrate
 	cd backend && uv run uvicorn app.main:app --reload --port 8000
 
 dev-ui:

@@ -73,7 +73,6 @@ def _aliyun_fcsandbox(*args: str) -> dict[str, Any]:
 
 def _build_steps(urls: dict[str, str]) -> list[dict[str, Any]]:
     game = shlex.quote(urls["game"])
-    skills = shlex.quote(urls["skills"])
     scripts = shlex.quote(urls["scripts"])
     return [
         {
@@ -88,12 +87,10 @@ def _build_steps(urls: dict[str, str]) -> list[dict[str, Any]]:
         {
             "type": "RUN",
             "args": [
-                "sudo mkdir -p /opt/game-template /opt/skills /opt/sandbox /home/user/workspace && "
-                "sudo chown -R user:user /opt/game-template /opt/skills /opt/sandbox /home/user/workspace && "
+                "sudo mkdir -p /opt/game-template /opt/sandbox /home/user/workspace && "
+                "sudo chown -R user:user /opt/game-template /opt/sandbox /home/user/workspace && "
                 f"curl -fsSL {game} -o /tmp/game-template.tar.gz && "
                 "tar -xzf /tmp/game-template.tar.gz -C /opt/game-template && "
-                f"curl -fsSL {skills} -o /tmp/skills.tar.gz && "
-                "tar -xzf /tmp/skills.tar.gz -C /opt/skills && "
                 f"curl -fsSL {scripts} -o /tmp/scripts.tar.gz && "
                 "tar -xzf /tmp/scripts.tar.gz -C /opt/sandbox && "
                 "sudo chmod +x /opt/sandbox/*.sh && "
@@ -121,12 +118,11 @@ def main() -> None:
             BUILD_DIR / "game-template.tar.gz",
             {"node_modules", ".runtime", "dist", ".git"},
         )
-        skills_tar = _tar_dir(SANDBOX_DIR / "assets" / "skills", BUILD_DIR / "skills.tar.gz", set())
         scripts_tar = _tar_scripts(BUILD_DIR / "scripts.tar.gz")
 
         urls = _upload_assets(
             f"{OSS_PREFIX}/template-build/{name}",
-            {"game": game_tar, "skills": skills_tar, "scripts": scripts_tar},
+            {"game": game_tar, "scripts": scripts_tar},
         )
         body = {
             "name": name,

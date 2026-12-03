@@ -22,11 +22,9 @@ RUN npm config set registry "${NPM_REGISTRY}" \
     && npm run build \
     && npm cache clean --force
 
-COPY assets/skills/ /opt/skills/
-
 COPY prepare-workspace.sh start-dev.sh /opt/sandbox/
 RUN chmod +x /opt/sandbox/*.sh \
     && mkdir -p /home/user/workspace \
-    && chown -R user:user /home/user/workspace /opt/game-template /opt/skills
+    && chown -R user:user /home/user/workspace /opt/game-template
 
 EXPOSE 3000 49983

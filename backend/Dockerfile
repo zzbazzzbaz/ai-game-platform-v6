@@ -10,6 +10,8 @@ ENV UV_COMPILE_BYTECODE=1 \
 COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --frozen --no-dev
 
+COPY backend/alembic.ini ./alembic.ini
+COPY backend/alembic ./alembic
 COPY backend/app ./app
 COPY sandbox/assets/skills ./skills
 
