@@ -32,18 +32,32 @@ console.log("[dev] esbuild 监听中…");
 let server = null;
 let shuttingDown = false;
 
+function killServerTree(sig = "SIGTERM") {
+  if (!server || !server.pid) return;
+  try {
+    process.kill(-server.pid, sig);
+  } catch {
+    try {
+      server.kill(sig);
+    } catch {}
+  }
+}
+
 function startServer() {
-  server = spawn(
+  if (shuttingDown) return;
+  const child = spawn(
     process.execPath,
     ["--watch", "--watch-path=server", "--watch-path=shared", "server/index.js"],
     {
       stdio: "inherit",
+      detached: true,
       env: { ...process.env, DEV_RELOAD: "1" },
     },
   );
-  server.on("exit", (code) => {
-    if (!shuttingDown && server !== null) {
-      process.exit(code ?? 0);
+  server = child;
+  child.on("exit", () => {
+    if (!shuttingDown && server === child) {
+      setTimeout(startServer, 1000);
     }
   });
 }
@@ -57,8 +71,12 @@ fs.watchFile(envFile, { interval: 1000 }, (curr, prev) => {
     console.log("[dev] 检测到 .env 更新，重启 server/index.js…");
     const old = server;
     server = null;
-    if (old) old.kill("SIGTERM");
-    setTimeout(startServer, 300);
+    if (old?.pid) {
+      try {
+        process.kill(-old.pid, "SIGTERM");
+      } catch {}
+    }
+    setTimeout(startServer, 400);
   }
 });
 
@@ -67,7 +85,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     shuttingDown = true;
     fs.unwatchFile(envFile);
     await ctx.dispose();
-    if (server) server.kill(signal);
+    killServerTree(signal);
     process.exit(0);
   });
 }

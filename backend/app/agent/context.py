@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+
+from pydantic_ai.messages import ModelMessage
 
 from app.services.deploy_service import DeployService
 from app.services.game_db_service import GameDbService
@@ -16,3 +19,4 @@ class AgentDeps:
     sandbox_manager: SandboxManager
     game_db_service: GameDbService
     deploy_service: DeployService
+    persist_step: Callable[[list[ModelMessage]], Awaitable[None]] | None = None

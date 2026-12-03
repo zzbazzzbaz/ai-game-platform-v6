@@ -3,15 +3,21 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import ValidationError
 from pydantic_ai import AgentRunResult
-from pydantic_ai.exceptions import RunCancelled
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
+from pydantic_ai.exceptions import RunCancelled, UserError
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    UserPromptPart,
+)
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
-from starlette.background import BackgroundTasks
 from starlette.responses import Response
 
 from app.agent.context import AgentDeps
@@ -31,6 +37,8 @@ from app.models.game import Game
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["流式对话"])
+_STREAM_END = object()
+_background_tasks: set[asyncio.Task[None]] = set()
 
 
 def _extract_latest_user_text(body: dict[str, Any]) -> str | None:
@@ -94,12 +102,23 @@ async def chat(
     if conv is None or conv.user_id != user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
 
-    # 首轮提问自动生成简短会话标题
-    if conv.title in {"初始会话", "新会话"} and not conv.messages:
-        first_text = _extract_latest_user_text(body)
-        if first_text:
-            conv.title = first_text[:32]
-            await db.commit()
+    latest_text = _extract_latest_user_text(body)
+    if conv.title in {"初始会话", "新会话"} and not conv.messages and latest_text:
+        conv.title = latest_text[:32]
+        await db.commit()
+
+    try:
+        adapter = await VercelAIAdapter.from_request(
+            request,
+            agent=agent_runtime.agent,
+            manage_system_prompt="server",
+            manage_message_history="server",
+            sdk_version=6,
+        )
+    except (ValidationError, UserError) as err:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(err)
+        ) from err
 
     game_id = conv.game_id
     history = ModelMessagesTypeAdapter.validate_python(conv.messages or [])
@@ -109,6 +128,11 @@ async def chat(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="当前游戏正在执行上一轮对话，请稍候"
         )
+
+    # 先立即把用户本轮输入写入会话表，确保哪怕立刻刷新页面也能看到用户消息
+    if latest_text:
+        optimistic = [*history, ModelRequest(parts=[UserPromptPart(content=latest_text)])]
+        await _persist_messages(conversation_id, game_id, optimistic)
 
     try:
         sbx_info = await sandbox_manager.ensure(game_id)
@@ -121,6 +145,9 @@ async def chat(
         sandbox_manager.end_run(game_id)
         raise
 
+    async def _persist_step(step_messages: list[ModelMessage]) -> None:
+        await _persist_messages(conversation_id, game_id, step_messages)
+
     deps = AgentDeps(
         user_id=user.id,
         game_id=game_id,
@@ -128,47 +155,56 @@ async def chat(
         sandbox_manager=sandbox_manager,
         game_db_service=game_db_service,
         deploy_service=deploy_service,
+        persist_step=_persist_step,
     )
 
     async def _on_complete(result: AgentRunResult[Any]) -> None:
         await _persist_messages(conversation_id, game_id, list(result.all_messages()))
-        # 每轮结束顺手异步备份一次最新工作区到北京 OSS，防丢双保险
-        asyncio.create_task(_safe_bg_backup(sandbox_manager, game_id))
+        await _safe_bg_backup(sandbox_manager, game_id)
 
     async def _on_cancel(cancelled: RunCancelled) -> None:
         await _persist_messages(conversation_id, game_id, list(cancelled.all_messages()))
 
-    try:
-        response = await VercelAIAdapter.dispatch_request(
-            request,
-            agent=agent_runtime.agent,
-            deps=deps,
-            conversation_id=str(conversation_id),
-            workspace=sbx_info.workspace_ref,
-            manage_message_history="server",
-            message_history=history,
-            cancellation_token=cancel_token,
-            on_complete=_on_complete,
-            on_cancel=_on_cancel,
-            sdk_version=6,
-        )
-    except BaseException:
-        sandbox_manager.end_run(game_id)
-        raise
+    # 后台独立任务执行 Agent 流：前端如果刷新断开 SSE，Agent 仍在后台安全跑完并完整落库
+    queue: asyncio.Queue[Any] = asyncio.Queue()
+    client_connected = True
 
-    tasks = BackgroundTasks()
-    if response.background is not None:
-        tasks.add_task(response.background)
-    tasks.add_task(_cleanup_run, cancel_token, sandbox_manager, game_id)
-    response.background = tasks
-    return response
+    async def _producer() -> None:
+        try:
+            stream = adapter.run_stream(
+                message_history=history,
+                conversation_id=str(conversation_id),
+                deps=deps,
+                workspace=sbx_info.workspace_ref,
+                cancellation_token=cancel_token,
+                on_complete=_on_complete,
+                on_cancel=_on_cancel,
+            )
+            async for event in stream:
+                if client_connected:
+                    await queue.put(event)
+        except Exception:
+            logger.exception("Agent 后台流执行异常 conv=%s", conversation_id)
+        finally:
+            sandbox_manager.end_run(game_id)
+            await queue.put(_STREAM_END)
 
+    producer_task = asyncio.create_task(_producer())
+    _background_tasks.add(producer_task)
+    producer_task.add_done_callback(_background_tasks.discard)
 
-async def _cleanup_run(
-    cancel_token: Any, sandbox_manager: SandboxManagerDep, game_id: uuid.UUID
-) -> None:
-    cancel_token.cancel()
-    sandbox_manager.end_run(game_id)
+    async def _client_stream() -> AsyncIterator[Any]:
+        nonlocal client_connected
+        try:
+            while True:
+                item = await queue.get()
+                if item is _STREAM_END:
+                    break
+                yield item
+        finally:
+            client_connected = False
+
+    return adapter.streaming_response(_client_stream())
 
 
 async def _safe_bg_backup(sandbox_manager: SandboxManagerDep, game_id: uuid.UUID) -> None:

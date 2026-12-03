@@ -1,9 +1,10 @@
-import { ArrowLeft, Loader2 } from 'lucide-react';
+import { ArrowLeft, Loader2, Square } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { conversationsApi } from '@/api/conversations';
 import { gamesApi } from '@/api/games';
 import { ChatPanel } from '@/components/chat/ChatPanel';
 import { ConversationBar } from '@/components/chat/ConversationBar';
+import { MessageList } from '@/components/chat/MessageList';
 import { PreviewPanel } from '@/components/preview/PreviewPanel';
 import { DatabaseModal } from '@/components/toolbar/DatabaseModal';
 import { DeployDrawer } from '@/components/toolbar/DeployDrawer';
@@ -14,6 +15,13 @@ import type { ConversationDetail, ConversationSummary, Game } from '@/types';
 interface WorkbenchPageProps {
   initialGame: Game;
   onBack: () => void;
+}
+
+function updateUrlConv(gameId: string, convId: string) {
+  const params = new URLSearchParams(window.location.search);
+  params.set('game', gameId);
+  params.set('conv', convId);
+  window.history.replaceState({}, '', `?${params.toString()}`);
 }
 
 export function WorkbenchPage({ initialGame, onBack }: WorkbenchPageProps) {
@@ -30,35 +38,27 @@ export function WorkbenchPage({ initialGame, onBack }: WorkbenchPageProps) {
 
   const deploy = useDeployStatus(game.id, handleDeployed);
 
-  const loadConversationDetail = useCallback(async (convId: string) => {
-    setLoadingConv(true);
-    try {
-      const detail = await conversationsApi.detail(convId);
-      setActiveConv(detail);
-    } finally {
-      setLoadingConv(false);
-    }
-  }, []);
-
-  const refreshConversations = useCallback(
-    async (selectId?: string) => {
-      const list = await conversationsApi.listByGame(game.id);
-      setConversations(list);
-      const targetId = selectId || activeConv?.id || list[0]?.id;
-      if (targetId && (!activeConv || activeConv.id !== targetId)) {
-        await loadConversationDetail(targetId);
-      } else if (!targetId) {
-        setLoadingConv(false);
+  const loadConversationDetail = useCallback(
+    async (convId: string, showSpinner = true) => {
+      if (showSpinner) setLoadingConv(true);
+      try {
+        const detail = await conversationsApi.detail(convId);
+        setActiveConv(detail);
+        updateUrlConv(game.id, detail.id);
+      } finally {
+        if (showSpinner) setLoadingConv(false);
       }
     },
-    [game.id, activeConv, loadConversationDetail],
+    [game.id],
   );
 
   useEffect(() => {
     void (async () => {
       const list = await conversationsApi.listByGame(game.id);
       setConversations(list);
-      const firstId = initialGame.default_conversation_id || list[0]?.id;
+      const urlConv = new URLSearchParams(window.location.search).get('conv');
+      const validUrlConv = urlConv && list.some((c) => c.id === urlConv) ? urlConv : null;
+      const firstId = validUrlConv || initialGame.default_conversation_id || list[0]?.id;
       if (firstId) {
         await loadConversationDetail(firstId);
       } else {
@@ -66,6 +66,35 @@ export function WorkbenchPage({ initialGame, onBack }: WorkbenchPageProps) {
       }
     })();
   }, [game.id, initialGame.default_conversation_id, loadConversationDetail]);
+
+  const handleTurnComplete = useCallback(() => {
+    void gamesApi.get(game.id).then(setGame).catch(() => {});
+    void conversationsApi.listByGame(game.id).then(setConversations).catch(() => {});
+    void deploy.refresh();
+    if (sandbox.status !== 'running') {
+      void sandbox.wakeSandbox();
+    } else {
+      sandbox.reloadPreview();
+    }
+  }, [game.id, deploy, sandbox]);
+
+  // 若刷新页面时后台仍有正在进行的 Agent 生成任务，每 2 秒实时拉取增量进度，结束后无缝恢复
+  useEffect(() => {
+    if (!activeConv?.is_running) return;
+    const convId = activeConv.id;
+    const timer = setInterval(async () => {
+      try {
+        const latest = await conversationsApi.detail(convId);
+        setActiveConv(latest);
+        if (!latest.is_running) {
+          handleTurnComplete();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2_000);
+    return () => clearInterval(timer);
+  }, [activeConv?.id, activeConv?.is_running, handleTurnComplete]);
 
   const handleCreateConversation = async () => {
     const created = await conversationsApi.create(game.id, '新会话');
@@ -82,17 +111,10 @@ export function WorkbenchPage({ initialGame, onBack }: WorkbenchPageProps) {
     }
   };
 
-  const handleTurnComplete = useCallback(() => {
-    // 对话完成后：同步最新游戏信息（如 Agent 自动开通了数据库或触发了部署）、会话标题以及沙盒状态
-    void gamesApi.get(game.id).then(setGame).catch(() => {});
-    void conversationsApi.listByGame(game.id).then(setConversations).catch(() => {});
-    void deploy.refresh();
-    if (sandbox.status !== 'running') {
-      void sandbox.wakeSandbox();
-    } else {
-      sandbox.reloadPreview();
-    }
-  }, [game.id, deploy, sandbox]);
+  const handleCancelBackgroundRun = async () => {
+    if (!activeConv) return;
+    await conversationsApi.cancelRun(activeConv.id).catch(() => {});
+  };
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-zinc-950">
@@ -128,7 +150,7 @@ export function WorkbenchPage({ initialGame, onBack }: WorkbenchPageProps) {
         </div>
       </header>
 
-      {/* 主工作区：左侧对话流 + 右侧实时游戏运行预览（无代码查看器） */}
+      {/* 主工作区：左侧对话流 + 右侧实时游戏运行预览 */}
       <div className="flex flex-1 overflow-hidden">
         <section className="flex w-[420px] shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/30">
           {activeConv && (
@@ -144,6 +166,24 @@ export function WorkbenchPage({ initialGame, onBack }: WorkbenchPageProps) {
           {loadingConv || !activeConv ? (
             <div className="flex flex-1 items-center justify-center text-zinc-500">
               <Loader2 className="h-5 w-5 animate-spin" />
+            </div>
+          ) : activeConv.is_running ? (
+            <div className="flex flex-1 flex-col overflow-hidden">
+              <MessageList messages={activeConv.messages} isStreaming={true} />
+              <div className="flex items-center justify-between border-t border-zinc-800/80 bg-zinc-900/80 px-4 py-3 text-xs text-indigo-300">
+                <div className="flex items-center gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>AI 正在后台继续生成并构建游戏…</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCancelBackgroundRun()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1.5 font-medium text-white hover:bg-red-500"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  <span>停止</span>
+                </button>
+              </div>
             </div>
           ) : (
             <ChatPanel

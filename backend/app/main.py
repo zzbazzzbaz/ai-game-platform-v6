@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
+from app.api.sandbox_proxy import router as sandbox_proxy_router
 from app.lifespan import lifespan
 
 logging.basicConfig(
@@ -28,6 +29,7 @@ app.add_middleware(
 )
 
 app.include_router(api_router, prefix="/api")
+app.include_router(sandbox_proxy_router)
 
 
 @app.get("/api/health")

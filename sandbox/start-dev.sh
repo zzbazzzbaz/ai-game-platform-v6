@@ -7,7 +7,7 @@ cd /home/user/workspace
 mkdir -p .runtime
 
 if ! pgrep -f "[d]ev.mjs" >/dev/null 2>&1; then
-  nohup npm run dev > .runtime/server.log 2>&1 &
+  setsid npm run dev </dev/null >> .runtime/server.log 2>&1 &
 fi
 
 for _ in $(seq 1 40); do

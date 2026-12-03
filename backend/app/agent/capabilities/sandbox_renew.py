@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from pydantic_ai import RunContext
@@ -9,9 +10,11 @@ from pydantic_ai.tools import ToolDefinition
 
 from app.agent.context import AgentDeps
 
+logger = logging.getLogger(__name__)
+
 
 class SandboxRenewCapability(AbstractCapability[AgentDeps]):
-    """Agent 每次执行工具/命令后自动续签沙盒 5 分钟存活期（30 秒内防抖节流）。"""
+    """Agent 每次执行工具后：自动续签沙盒 5 分钟存活期，并增量落库当前会话进度。"""
 
     async def after_tool_execute(
         self,
@@ -23,4 +26,9 @@ class SandboxRenewCapability(AbstractCapability[AgentDeps]):
         result: Any,
     ) -> Any:
         await ctx.deps.sandbox_manager.renew(ctx.deps.game_id, throttle_seconds=30.0)
+        if ctx.deps.persist_step is not None and ctx.messages:
+            try:
+                await ctx.deps.persist_step(list(ctx.messages))
+            except Exception:
+                logger.warning("增量保存会话步骤失败 conv=%s", ctx.deps.conversation_id, exc_info=True)
         return result

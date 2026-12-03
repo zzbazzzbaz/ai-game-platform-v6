@@ -26,5 +26,4 @@ async def deploy_cloudbase(ctx: RunContext[AgentDeps]) -> str:
 
     return (
         f"已通过构建校验并提交 CloudBase 云托管异步部署任务（版本号: v{dep.seq}，状态: {dep.status}）。"
-        f"容器镜像构建与冷启动约需 2~3 分钟，用户可在右侧工具栏实时查看部署进度与最终公网访问链接。"
     )

@@ -65,6 +65,4 @@ class SandboxClient:
         return out
 
     def preview_url(self, sandbox: e2b.AsyncSandbox) -> str:
-        host = sandbox.get_host(settings.sandbox_game_port)
-        base = host if host.startswith("http") else f"https://{host}"
-        return f"{base.rstrip('/')}/?dev=1"
+        return f"/sandbox/{sandbox.sandbox_id}/?dev=1"
