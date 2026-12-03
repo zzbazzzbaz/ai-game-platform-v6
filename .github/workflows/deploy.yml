@@ -66,20 +66,21 @@ jobs:
           PROD_ENV_FILE: ${{ secrets.PROD_ENV_FILE }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends sshpass
+          command -v sshpass >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends sshpass)
           SSH_OPTS="-o StrictHostKeyChecking=no -o ConnectTimeout=15"
+          DEPLOY_DIR="ai-game-platform-v6"
 
-          sshpass -p "$SERVER_PASSWORD" ssh $SSH_OPTS "$SERVER_USER@$SERVER_HOST" "mkdir -p /opt/ai-game-platform-v6"
-          sshpass -p "$SERVER_PASSWORD" scp $SSH_OPTS docker-compose.prod.yml "$SERVER_USER@$SERVER_HOST:/opt/ai-game-platform-v6/docker-compose.yml"
+          sshpass -p "$SERVER_PASSWORD" ssh $SSH_OPTS "$SERVER_USER@$SERVER_HOST" "mkdir -p $DEPLOY_DIR"
+          sshpass -p "$SERVER_PASSWORD" scp $SSH_OPTS docker-compose.prod.yml "$SERVER_USER@$SERVER_HOST:$DEPLOY_DIR/docker-compose.yml"
 
           # Write .env while preserving any dynamically updated E2B_TEMPLATE on server
           printf '%s\n' "$PROD_ENV_FILE" > /tmp/prod.env
-          sshpass -p "$SERVER_PASSWORD" scp $SSH_OPTS /tmp/prod.env "$SERVER_USER@$SERVER_HOST:/opt/ai-game-platform-v6/.env.incoming"
+          sshpass -p "$SERVER_PASSWORD" scp $SSH_OPTS /tmp/prod.env "$SERVER_USER@$SERVER_HOST:$DEPLOY_DIR/.env.incoming"
           rm -f /tmp/prod.env
 
           sshpass -p "$SERVER_PASSWORD" ssh $SSH_OPTS "$SERVER_USER@$SERVER_HOST" "
             set -e
-            cd /opt/ai-game-platform-v6
+            cd $DEPLOY_DIR
             if [ -f .env ]; then
               EXISTING_TPL=\$(grep '^E2B_TEMPLATE=' .env | cut -d= -f2- || true)
               mv .env.incoming .env

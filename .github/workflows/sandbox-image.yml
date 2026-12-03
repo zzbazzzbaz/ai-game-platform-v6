@@ -72,10 +72,10 @@ jobs:
           SERVER_PASSWORD: ${{ secrets.SERVER_PASSWORD }}
           NEW_TEMPLATE_ID: ${{ steps.template.outputs.template_id }}
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends sshpass
+          command -v sshpass >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends sshpass)
           sshpass -p "$SERVER_PASSWORD" ssh -o StrictHostKeyChecking=no "$SERVER_USER@$SERVER_HOST" "
-            if [ -f /opt/ai-game-platform-v6/.env ]; then
-              sed -i 's/^E2B_TEMPLATE=.*/E2B_TEMPLATE=${NEW_TEMPLATE_ID}/' /opt/ai-game-platform-v6/.env
-              cd /opt/ai-game-platform-v6 && docker compose up -d api
+            if [ -f ~/ai-game-platform-v6/.env ]; then
+              sed -i 's/^E2B_TEMPLATE=.*/E2B_TEMPLATE=${NEW_TEMPLATE_ID}/' ~/ai-game-platform-v6/.env
+              cd ~/ai-game-platform-v6 && docker compose up -d api
             fi
           "

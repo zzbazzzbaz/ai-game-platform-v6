@@ -14,6 +14,7 @@ __pycache__/
 # Node / Frontend
 node_modules/
 frontend/dist/
+*.tsbuildinfo
 sandbox/game-template/node_modules/
 sandbox/game-template/dist/
 sandbox/game-template/.runtime/
