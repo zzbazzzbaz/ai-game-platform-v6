@@ -91,7 +91,10 @@ jobs:
               mv .env.incoming .env
             fi
             chmod 600 .env
-            echo '$DOCKERHUB_TOKEN' | docker login -u '$DOCKERHUB_USERNAME' --password-stdin
+            sed -i '/^API_IMAGE=/d; /^WEB_IMAGE=/d' .env
+            echo "API_IMAGE=${DOCKERHUB_USERNAME}/ai-game-platform-v6-api:${IMAGE_TAG}" >> .env
+            echo "WEB_IMAGE=${DOCKERHUB_USERNAME}/ai-game-platform-v6-web:${IMAGE_TAG}" >> .env
+
             for attempt in 1 2 3; do
               docker compose pull && break
               echo \"docker compose pull attempt \$attempt failed, retrying in 5s...\"
@@ -101,7 +104,7 @@ jobs:
             docker image prune -f >/dev/null 2>&1 || true
 
             for i in \$(seq 1 30); do
-              if curl -fsS http://127.0.0.1/api/health >/dev/null 2>&1; then
+              if curl -fsS http://127.0.0.1:18086/api/health >/dev/null 2>&1; then
                 echo 'Health check passed!'
                 exit 0
               fi
