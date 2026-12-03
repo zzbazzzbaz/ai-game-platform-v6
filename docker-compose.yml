@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: ai-game-v6-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aigame}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aigame_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-aigame_v6}
+    ports:
+      - "5436:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aigame} -d ${POSTGRES_DB:-aigame_v6}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

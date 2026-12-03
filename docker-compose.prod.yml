@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: aigame-v6-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aigame}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aigame_prod_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-aigame_v6}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aigame} -d ${POSTGRES_DB:-aigame_v6}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    image: ${API_IMAGE:-15688463267/ai-game-platform-v6-api:latest}
+    container_name: aigame-v6-api
+    restart: always
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-aigame}:${POSTGRES_PASSWORD:-aigame_prod_pass}@postgres:5432/${POSTGRES_DB:-aigame_v6}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    image: ${WEB_IMAGE:-15688463267/ai-game-platform-v6-web:latest}
+    container_name: aigame-v6-web
+    restart: always
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:

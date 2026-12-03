@@ -1,0 +1,25 @@
+# Env & secrets
+.env
+.env.local
+.env.prod
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.build-template/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+sandbox/game-template/node_modules/
+sandbox/game-template/dist/
+sandbox/game-template/.runtime/
+
+# OS / IDE
+.DS_Store
+._*
+.idea/
+.vscode/

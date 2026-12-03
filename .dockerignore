@@ -1,0 +1,12 @@
+.git
+.github
+.env
+.env.*
+**/__pycache__
+**/.venv
+**/node_modules
+frontend/dist
+sandbox/game-template/node_modules
+sandbox/game-template/dist
+._*
+.DS_Store

@@ -1,0 +1,111 @@
+name: Build & Deploy Platform
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "sandbox/assets/skills/**"
+      - "docker-compose.prod.yml"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./backend/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            docker.io/${{ secrets.DOCKERHUB_USERNAME }}/ai-game-platform-v6-api:latest
+            docker.io/${{ secrets.DOCKERHUB_USERNAME }}/ai-game-platform-v6-api:${{ github.sha }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+
+      - name: Build and push Web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./frontend/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            docker.io/${{ secrets.DOCKERHUB_USERNAME }}/ai-game-platform-v6-web:latest
+            docker.io/${{ secrets.DOCKERHUB_USERNAME }}/ai-game-platform-v6-web:${{ github.sha }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+      - name: Deploy to Tencent Cloud Beijing Server
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_PASSWORD: ${{ secrets.SERVER_PASSWORD }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          PROD_ENV_FILE: ${{ secrets.PROD_ENV_FILE }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends sshpass
+          SSH_OPTS="-o StrictHostKeyChecking=no -o ConnectTimeout=15"
+
+          sshpass -p "$SERVER_PASSWORD" ssh $SSH_OPTS "$SERVER_USER@$SERVER_HOST" "mkdir -p /opt/ai-game-platform-v6"
+          sshpass -p "$SERVER_PASSWORD" scp $SSH_OPTS docker-compose.prod.yml "$SERVER_USER@$SERVER_HOST:/opt/ai-game-platform-v6/docker-compose.yml"
+
+          # Write .env while preserving any dynamically updated E2B_TEMPLATE on server
+          printf '%s\n' "$PROD_ENV_FILE" > /tmp/prod.env
+          sshpass -p "$SERVER_PASSWORD" scp $SSH_OPTS /tmp/prod.env "$SERVER_USER@$SERVER_HOST:/opt/ai-game-platform-v6/.env.incoming"
+          rm -f /tmp/prod.env
+
+          sshpass -p "$SERVER_PASSWORD" ssh $SSH_OPTS "$SERVER_USER@$SERVER_HOST" "
+            set -e
+            cd /opt/ai-game-platform-v6
+            if [ -f .env ]; then
+              EXISTING_TPL=\$(grep '^E2B_TEMPLATE=' .env | cut -d= -f2- || true)
+              mv .env.incoming .env
+              if [ -n \"\$EXISTING_TPL\" ]; then
+                sed -i \"s/^E2B_TEMPLATE=.*/E2B_TEMPLATE=\$EXISTING_TPL/\" .env
+              fi
+            else
+              mv .env.incoming .env
+            fi
+            chmod 600 .env
+            echo '$DOCKERHUB_TOKEN' | docker login -u '$DOCKERHUB_USERNAME' --password-stdin
+            for attempt in 1 2 3; do
+              docker compose pull && break
+              echo \"docker compose pull attempt \$attempt failed, retrying in 5s...\"
+              sleep 5
+            done
+            docker compose up -d --remove-orphans
+            docker image prune -f >/dev/null 2>&1 || true
+
+            for i in \$(seq 1 30); do
+              if curl -fsS http://127.0.0.1/api/health >/dev/null 2>&1; then
+                echo 'Health check passed!'
+                exit 0
+              fi
+              sleep 2
+            done
+            docker compose logs --tail=50
+            exit 1
+          "

@@ -1,0 +1,5 @@
+game-template/node_modules
+game-template/dist
+game-template/.runtime
+._*
+.DS_Store

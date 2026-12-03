@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+    <title>游戏预览</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        background: #0b0c10;
+        overflow: hidden;
+      }
+      #game {
+        width: 100vw;
+        height: 100vh;
+      }
+      canvas {
+        display: block;
+      }
+    </style>
+    <script>
+      // 兼容网关携带 access_token 参数时的同源请求自动透传
+      (() => {
+        const token = new URLSearchParams(location.search).get("access_token");
+        if (!token) return;
+        window.__ACCESS_TOKEN__ = token;
+
+        const withToken = (url) => {
+          try {
+            const parsed = new URL(String(url), location.href);
+            if (parsed.origin !== location.origin) return String(url);
+            if (!parsed.searchParams.has("access_token")) {
+              parsed.searchParams.set("access_token", token);
+            }
+            return parsed.toString();
+          } catch {
+            return String(url);
+          }
+        };
+
+        const originalFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          if (typeof input === "string" || input instanceof URL) {
+            return originalFetch(withToken(input), init);
+          }
+          if (input instanceof Request) {
+            const nextUrl = withToken(input.url);
+            if (nextUrl !== input.url) input = new Request(nextUrl, input);
+          }
+          return originalFetch(input, init);
+        };
+
+        const originalOpen = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+          return originalOpen.call(this, method, withToken(url), ...rest);
+        };
+
+        const OriginalWebSocket = window.WebSocket;
+        class TokenWebSocket extends OriginalWebSocket {
+          constructor(url, protocols) {
+            if (protocols === undefined) super(withToken(url));
+            else super(withToken(url), protocols);
+          }
+        }
+        window.WebSocket = TokenWebSocket;
+
+        if (window.EventSource) {
+          const OriginalEventSource = window.EventSource;
+          class TokenEventSource extends OriginalEventSource {
+            constructor(url, config) {
+              super(withToken(url), config);
+            }
+          }
+          window.EventSource = TokenWebSocket ? TokenEventSource : OriginalEventSource;
+        }
+      })();
+    </script>
+    <script>
+      // 开发预览热同步（?dev=1）：SSE 毫秒级推送 + 版本轮询双保险
+      (() => {
+        if (!new URLSearchParams(location.search).has("dev")) return;
+        let currentVersion = null;
+
+        try {
+          const es = new EventSource("/__dev/reload");
+          es.onmessage = (event) => {
+            try {
+              const payload = JSON.parse(event.data);
+              if (payload.type === "init") {
+                if (currentVersion && currentVersion !== payload.version) {
+                  location.reload();
+                  return;
+                }
+                currentVersion = payload.version;
+              } else if (payload.type === "reload") {
+                if (!currentVersion || currentVersion !== payload.version) {
+                  location.reload();
+                }
+              }
+            } catch {}
+          };
+        } catch {}
+
+        // 断线重连兜底检查（如 server/routes.js 重启后恢复）
+        setInterval(async () => {
+          try {
+            const res = await fetch("/api/dev/version", { cache: "no-store" });
+            if (!res.ok) return;
+            const data = await res.json();
+            if (currentVersion === null) {
+              currentVersion = data.version;
+            } else if (data.version !== currentVersion) {
+              location.reload();
+            }
+          } catch {}
+        }, 2500);
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="game"></div>
+    <script type="module" src="/dist/game.js"></script>
+  </body>
+</html>

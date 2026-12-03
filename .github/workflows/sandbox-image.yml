@@ -1,0 +1,81 @@
+name: Publish Sandbox Image & Aliyun Template
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sandbox/**"
+      - ".github/workflows/sandbox-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish-sandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push public Lite Sandbox image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./sandbox
+          file: ./sandbox/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            docker.io/${{ secrets.DOCKERHUB_USERNAME }}/ai-game-platform-v6-sandbox:latest
+            docker.io/${{ secrets.DOCKERHUB_USERNAME }}/ai-game-platform-v6-sandbox:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Install Aliyun CLI & Python OSS SDK
+        run: |
+          curl -fsSL https://aliyuncli.alicdn.com/aliyun-cli-linux-latest-amd64.tgz -o /tmp/aliyun.tgz
+          tar -xzf /tmp/aliyun.tgz -C /usr/local/bin
+          aliyun version
+          pip install --quiet oss2
+
+      - name: Build & Register Aliyun Beijing Agent Sandbox Template
+        id: template
+        env:
+          ALIYUN_REGION: cn-beijing
+          FCSANDBOX_TEAM_ID: ${{ secrets.FCSANDBOX_TEAM_ID }}
+          ALIYUN_ACCESS_KEY_ID: ${{ secrets.ALIYUN_ACCESS_KEY_ID }}
+          ALIYUN_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_ACCESS_KEY_SECRET }}
+          OSS_ENDPOINT: https://oss-cn-beijing.aliyuncs.com
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+          OSS_ACCESS_KEY_ID: ${{ secrets.ALIYUN_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_ACCESS_KEY_SECRET }}
+          OSS_PREFIX: ai-game-platform-v6
+        run: |
+          python3 sandbox/publish_template.py
+          echo "### Aliyun Beijing Lite Sandbox Template" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Template ID: \`${{ steps.template.outputs.template_id }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sync new E2B_TEMPLATE to Beijing Server (if deployed)
+        if: steps.template.outputs.template_id != ''
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_PASSWORD: ${{ secrets.SERVER_PASSWORD }}
+          NEW_TEMPLATE_ID: ${{ steps.template.outputs.template_id }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends sshpass
+          sshpass -p "$SERVER_PASSWORD" ssh -o StrictHostKeyChecking=no "$SERVER_USER@$SERVER_HOST" "
+            if [ -f /opt/ai-game-platform-v6/.env ]; then
+              sed -i 's/^E2B_TEMPLATE=.*/E2B_TEMPLATE=${NEW_TEMPLATE_ID}/' /opt/ai-game-platform-v6/.env
+              cd /opt/ai-game-platform-v6 && docker compose up -d api
+            fi
+          "
