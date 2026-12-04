@@ -1,13 +1,15 @@
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport, type UIMessage } from 'ai';
-import { Send, Square } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { ArrowUp, Square } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { conversationsApi } from '@/api/conversations';
 import { MessageList } from './MessageList';
 
 interface ChatPanelProps {
   conversationId: string;
   initialMessages: UIMessage[];
+  initialPrompt?: string | null;
+  onInitialPromptConsumed?: () => void;
   onTurnComplete: () => void;
 }
 
@@ -22,8 +24,32 @@ async function fetchWithErrorDetail(input: RequestInfo | URL, init?: RequestInit
   throw new Error(detail);
 }
 
-export function ChatPanel({ conversationId, initialMessages, onTurnComplete }: ChatPanelProps) {
+export function ChatPanel({
+  conversationId,
+  initialMessages,
+  initialPrompt,
+  onInitialPromptConsumed,
+  onTurnComplete,
+}: ChatPanelProps) {
   const [input, setInput] = useState('');
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (initialPrompt) {
+      setInput(initialPrompt);
+      onInitialPromptConsumed?.();
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+      });
+    }
+  }, [initialPrompt, onInitialPromptConsumed]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 152)}px`;
+  }, [input]);
 
   const transport = useMemo(
     () =>
@@ -39,7 +65,7 @@ export function ChatPanel({ conversationId, initialMessages, onTurnComplete }: C
     id: conversationId,
     messages: initialMessages,
     transport,
-    experimental_throttle: 80,
+    experimental_throttle: 50,
     onFinish: () => {
       onTurnComplete();
     },
@@ -47,8 +73,8 @@ export function ChatPanel({ conversationId, initialMessages, onTurnComplete }: C
 
   const isRunning = status === 'submitted' || status === 'streaming';
 
-  const handleSend = async () => {
-    const text = input.trim();
+  const handleSendText = async (rawText: string) => {
+    const text = rawText.trim();
     if (!text || isRunning) return;
     setInput('');
     await sendMessage({ text });
@@ -61,50 +87,59 @@ export function ChatPanel({ conversationId, initialMessages, onTurnComplete }: C
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
-      <MessageList messages={messages} isStreaming={isRunning} />
+      <MessageList
+        messages={messages}
+        isStreaming={isRunning}
+        onQuickPrompt={(prompt) => void handleSendText(prompt)}
+      />
 
       {error && (
-        <div className="mx-4 mb-2 rounded-lg border border-red-900/50 bg-red-950/50 px-3 py-2 text-xs text-red-300">
+        <div className="mx-4 mb-2 rounded-xl border border-red-500/25 bg-red-500/10 px-3.5 py-2 text-xs text-red-300">
           {error.message}
         </div>
       )}
 
-      <div className="border-t border-zinc-800/80 bg-zinc-900/60 p-3">
-        <div className="flex items-end gap-2 rounded-xl border border-zinc-800 bg-zinc-950 p-2 focus-within:border-indigo-500/70">
+      <div className="border-t border-white/[0.06] bg-[#0e0e14]/90 p-3">
+        <div className="rounded-2xl border border-white/[0.09] bg-black/50 p-2 transition focus-within:border-indigo-400/60 focus-within:shadow-[0_0_0_3px_rgba(99,102,241,0.12)]">
           <textarea
+            ref={textareaRef}
             rows={2}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                void handleSend();
+                void handleSendText(input);
               }
             }}
-            placeholder="描述你想制作或修改的游戏内容… (Enter 发送，Shift+Enter 换行)"
-            className="max-h-36 flex-1 resize-none bg-transparent px-2 py-1 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none"
+            placeholder="描述你想制作或调整的游戏内容…"
+            className="max-h-[152px] w-full resize-none bg-transparent px-2 py-1 text-sm leading-relaxed text-zinc-100 placeholder-zinc-500 focus:outline-none"
           />
 
-          {isRunning ? (
-            <button
-              type="button"
-              onClick={() => void handleStop()}
-              className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 px-3 text-xs font-medium text-white hover:bg-red-500"
-            >
-              <Square className="h-3.5 w-3.5 fill-current" />
-              <span>停止</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={!input.trim()}
-              onClick={() => void handleSend()}
-              className="inline-flex h-8 items-center gap-1 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <Send className="h-3.5 w-3.5" />
-              <span>发送</span>
-            </button>
-          )}
+          <div className="mt-1 flex items-center justify-between px-1">
+            <span className="text-[11px] text-zinc-600">Enter 发送 · Shift+Enter 换行</span>
+
+            {isRunning ? (
+              <button
+                type="button"
+                onClick={() => void handleStop()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-red-500/90 px-3 text-xs font-medium text-white transition hover:bg-red-500"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span>停止生成</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!input.trim()}
+                onClick={() => void handleSendText(input)}
+                className="inline-flex h-8 items-center gap-1 rounded-xl bg-gradient-to-r from-indigo-500 to-violet-500 px-3 text-xs font-medium text-white shadow-sm transition hover:from-indigo-400 hover:to-violet-400 disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <span>发送</span>
+                <ArrowUp className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

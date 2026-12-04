@@ -14,6 +14,7 @@ function readGameIdFromUrl(): string | null {
 export function App() {
   const { user, loading, login, register, logout } = useAuth();
   const [selectedGame, setSelectedGame] = useState<Game | null>(null);
+  const [initialPrompt, setInitialPrompt] = useState<string | null>(null);
   const [restoringRoute, setRestoringRoute] = useState<boolean>(() => Boolean(readGameIdFromUrl()));
 
   const syncGameFromUrl = useCallback(async () => {
@@ -51,24 +52,30 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [user, syncGameFromUrl]);
 
-  const handleSelectGame = useCallback((game: Game) => {
+  const handleSelectGame = useCallback((game: Game, prompt?: string) => {
     const params = new URLSearchParams();
     params.set('game', game.id);
     if (game.default_conversation_id) {
       params.set('conv', game.default_conversation_id);
     }
     window.history.pushState({}, '', `?${params.toString()}`);
+    setInitialPrompt(prompt ?? null);
     setSelectedGame(game);
   }, []);
 
   const handleBackToLobby = useCallback(() => {
     window.history.pushState({}, '', window.location.pathname);
+    setInitialPrompt(null);
     setSelectedGame(null);
+  }, []);
+
+  const handleConsumePrompt = useCallback(() => {
+    setInitialPrompt(null);
   }, []);
 
   if (loading || restoringRoute) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-500">
+      <div className="flex min-h-screen items-center justify-center bg-[#09090d] text-indigo-400">
         <Loader2 className="h-6 w-6 animate-spin" />
       </div>
     );
@@ -79,7 +86,14 @@ export function App() {
   }
 
   if (selectedGame) {
-    return <WorkbenchPage initialGame={selectedGame} onBack={handleBackToLobby} />;
+    return (
+      <WorkbenchPage
+        initialGame={selectedGame}
+        initialPrompt={initialPrompt}
+        onInitialPromptConsumed={handleConsumePrompt}
+        onBack={handleBackToLobby}
+      />
+    );
   }
 
   return (
@@ -88,6 +102,7 @@ export function App() {
       onSelectGame={handleSelectGame}
       onLogout={() => {
         window.history.replaceState({}, '', window.location.pathname);
+        setInitialPrompt(null);
         setSelectedGame(null);
         void logout();
       }}

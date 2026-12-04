@@ -21,7 +21,7 @@ export function useSandboxHeartbeat(gameId: string) {
       setReloadNonce((n) => n + 1);
     } catch (err) {
       setStatus('error');
-      setError(err instanceof Error ? err.message : '唤醒沙盒失败');
+      setError(err instanceof Error ? err.message : '预览环境启动失败，请重试');
     }
   }, [gameId]);
 
