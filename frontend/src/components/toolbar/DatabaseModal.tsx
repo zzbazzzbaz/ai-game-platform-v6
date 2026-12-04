@@ -56,7 +56,7 @@ export function DatabaseModal({ gameId, initialDbUrl, onUpdated }: DatabaseModal
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
                 <Database className="h-4 w-4 text-emerald-400" />
-                <span>游戏专属 PostgreSQL 数据库（香港）</span>
+                <span>游戏专属 PostgreSQL 数据库</span>
               </div>
               <button
                 type="button"
@@ -68,8 +68,7 @@ export function DatabaseModal({ gameId, initialDbUrl, onUpdated }: DatabaseModal
             </div>
 
             <p className="mb-3 text-xs text-zinc-400">
-              已为当前游戏隔离分配独立库与账号，并自动写入沙盒工作区 <code className="text-zinc-200">.env</code> 的{' '}
-              <code className="text-zinc-200">DATABASE_URL</code>。部署到 CloudBase 时也会自动注入。
+              已为当前游戏隔离分配独立库与账号。AI 智能体可通过工具直接获取该连接串并写入服务端数据库配置（切勿写入前端代码）。
             </p>
 
             {loading ? (

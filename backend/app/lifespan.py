@@ -44,11 +44,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         sandbox_client, oss_client, async_session_factory, pg_locker
     )
     sandbox_scheduler = SandboxScheduler(sandbox_manager, pg_locker)
-    game_db_service = GameDbService(game_pg_client, sandbox_manager, async_session_factory)
+    game_db_service = GameDbService(game_pg_client, async_session_factory, pg_locker)
     game_service = GameService(async_session_factory, sandbox_manager, game_db_service)
     deploy_service = DeployService(
         sandbox_manager,
-        game_db_service,
         oss_client,
         cloudbase_client,
         async_session_factory,

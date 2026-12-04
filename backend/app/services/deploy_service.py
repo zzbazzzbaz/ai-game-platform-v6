@@ -22,7 +22,6 @@ from app.infra.oss import OssClient
 from app.models.deployment import Deployment
 from app.models.game import Game
 from app.schemas.deployment import DeploymentOut
-from app.services.game_db_service import GameDbService
 from app.services.game_service import GameService
 from app.services.sandbox_manager import SandboxManager
 
@@ -53,14 +52,12 @@ class DeployService:
     def __init__(
         self,
         sandbox_manager: SandboxManager,
-        game_db_service: GameDbService,
         oss_client: OssClient,
         cloudbase_client: CloudBaseClient,
         session_factory: async_sessionmaker[AsyncSession],
         game_service: GameService,
     ) -> None:
         self._sandbox_manager = sandbox_manager
-        self._game_db = game_db_service
         self._oss = oss_client
         self._cloudbase = cloudbase_client
         self._sessions = session_factory
@@ -151,14 +148,7 @@ class DeployService:
             archive_key = self._oss.deployment_archive_key(game_id, seq)
             await self._oss.put_bytes(archive_key, zip_bytes)
 
-            async with self._sessions() as db:
-                game = await db.get(Game, game_id)
-                db_url = game.db_url if game else None
-
-            # 若项目尚未申请数据库，不强制创建；若已创建则自动注入云托管容器环境变量
-            public_url = await self._cloudbase.deploy_package(
-                game_id, zip_bytes, db_url=db_url
-            )
+            public_url = await self._cloudbase.deploy_package(game_id, zip_bytes)
 
             async with self._sessions() as db:
                 dep = await db.get(Deployment, deployment_id)

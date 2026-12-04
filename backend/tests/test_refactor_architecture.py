@@ -4,6 +4,8 @@ import ast
 import asyncio
 import time
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -412,10 +414,17 @@ def test_service_business_rules_with_mocked_sessions() -> None:
 
     # 4. GameDbService 包装开通异常为 502 GameDbProvisionError
     pg_db = AsyncMock()
-    pg_db.get = AsyncMock(return_value=MagicMock(id=game_id, db_url=None, sandbox_id=None))
+    pg_db.get = AsyncMock(return_value=MagicMock(id=game_id, db_url=None))
     game_pg = MagicMock()
     game_pg.provision_database = AsyncMock(side_effect=RuntimeError("pg down"))
-    game_db_svc = GameDbService(game_pg, sandbox_mgr, _make_session_factory(pg_db))
+    mock_locker = MagicMock()
+
+    @asynccontextmanager
+    async def _noop_lock(_game_id: uuid.UUID) -> AsyncIterator[None]:
+        yield
+
+    mock_locker.game_db_lock = _noop_lock
+    game_db_svc = GameDbService(game_pg, _make_session_factory(pg_db), mock_locker)
     with pytest.raises(GameDbProvisionError, match="数据库开通失败: pg down"):
         asyncio.run(game_db_svc.ensure_database_url(game_id))
 
@@ -423,7 +432,6 @@ def test_service_business_rules_with_mocked_sessions() -> None:
     dep_db = AsyncMock()
     dep_svc = DeployService(
         sandbox_mgr,
-        game_db_svc,
         MagicMock(),
         MagicMock(),
         _make_session_factory(dep_db),

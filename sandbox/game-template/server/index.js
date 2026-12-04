@@ -1,4 +1,4 @@
-// 平台核心服务入口（加载 .env + 健康检查 + 实时热重载 SSE + 静态资源 + 挂载 server/routes.js）
+// 平台核心服务入口（健康检查 + 实时热重载 SSE + 静态资源 + 挂载 server/routes.js）
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,14 +8,6 @@ import express from "express";
 import { Server } from "socket.io";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const envPath = path.join(ROOT, ".env");
-if (fs.existsSync(envPath) && typeof process.loadEnvFile === "function") {
-  try {
-    process.loadEnvFile(envPath);
-  } catch {
-    // 忽略格式异常
-  }
-}
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_DEV = process.env.DEV_RELOAD === "1";
@@ -34,7 +26,7 @@ if (IS_DEV) {
 }
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, hasDatabase: Boolean(process.env.DATABASE_URL) });
+  res.json({ ok: true });
 });
 
 // 开发态：SSE 毫秒级通知用户浏览器刷新 dist 产物 + 版本号兜底接口

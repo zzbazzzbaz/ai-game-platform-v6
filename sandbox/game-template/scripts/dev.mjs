@@ -1,6 +1,4 @@
 import { spawn } from "node:child_process";
-import fs from "node:fs";
-import path from "node:path";
 
 import { context } from "esbuild";
 
@@ -47,7 +45,7 @@ function startServer() {
   if (shuttingDown) return;
   const child = spawn(
     process.execPath,
-    ["--watch", "--watch-path=server", "--watch-path=shared", "server/index.js"],
+    ["--watch", "--watch-path=server", "--watch-path=shared", "--watch-path=db", "server/index.js"],
     {
       stdio: "inherit",
       detached: true,
@@ -64,26 +62,9 @@ function startServer() {
 
 startServer();
 
-// 监听 .env 变更（例如注入 DATABASE_URL 后自动重启游戏后端）
-const envFile = path.resolve(".env");
-fs.watchFile(envFile, { interval: 1000 }, (curr, prev) => {
-  if (curr.mtimeMs !== prev.mtimeMs && !shuttingDown) {
-    console.log("[dev] 检测到 .env 更新，重启 server/index.js…");
-    const old = server;
-    server = null;
-    if (old?.pid) {
-      try {
-        process.kill(-old.pid, "SIGTERM");
-      } catch {}
-    }
-    setTimeout(startServer, 400);
-  }
-});
-
 for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, async () => {
     shuttingDown = true;
-    fs.unwatchFile(envFile);
     await ctx.dispose();
     killServerTree(signal);
     process.exit(0);

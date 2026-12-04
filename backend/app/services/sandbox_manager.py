@@ -20,7 +20,6 @@ from app.config import settings
 from app.constants import (
     AGENT_RUN_HEARTBEAT_INTERVAL_SECONDS,
     AGENT_RUN_LEASE_TTL_SECONDS,
-    ENV_KEY_DATABASE_URL,
     SANDBOX_ARCHIVE_EXCLUDES,
     SANDBOX_BUILD_CHECK_TIMEOUT_SECONDS,
     SANDBOX_BUILD_CMD,
@@ -29,7 +28,6 @@ from app.constants import (
     SANDBOX_DEPLOY_BUILD_TIMEOUT_SECONDS,
     SANDBOX_DEPLOY_TAR_TMP,
     SANDBOX_EXPORT_TAR_TIMEOUT_SECONDS,
-    SANDBOX_INJECT_ENV_TIMEOUT_SECONDS,
     SANDBOX_PREPARE_TIMEOUT_SECONDS,
     SANDBOX_PREPARE_WORKSPACE_SCRIPT,
     SANDBOX_RESTORE_TIMEOUT_SECONDS,
@@ -290,23 +288,10 @@ class SandboxManager:
                 )
                 logger.info("已使用默认游戏模板初始化工作区 game=%s", game.id)
 
-            if game.db_url:
-                await self.inject_env(sandbox, {ENV_KEY_DATABASE_URL: game.db_url})
-
             return sandbox
         except Exception:
             await self.sandbox_client.kill(sandbox.sandbox_id)
             raise
-
-    async def inject_env(self, sandbox: e2b.AsyncSandbox, values: dict[str, str]) -> None:
-        lines = "\n".join(f"{k}={v}" for k, v in values.items()) + "\n"
-        encoded = base64.b64encode(lines.encode("utf-8")).decode("ascii")
-        env_path = shlex.quote(f"{settings.sandbox_workspace_dir}/.env")
-        await self.sandbox_client.run_cmd(
-            sandbox,
-            f"echo {shlex.quote(encoded)} | base64 -d > {env_path}",
-            timeout=SANDBOX_INJECT_ENV_TIMEOUT_SECONDS,
-        )
 
     # ---------- 存活续签（前端心跳 + Agent 工具执行钩子共用） ----------
 

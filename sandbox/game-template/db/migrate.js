@@ -1,26 +1,14 @@
-// 数据库迁移：自动加载 .env 并连接平台注入的 DATABASE_URL。
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import pg from "pg";
+// 数据库迁移：读取 db/config.js 中的 DATABASE_URL 并执行建表。
+import { DATABASE_URL } from "./config.js";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const envPath = path.join(ROOT, ".env");
-if (fs.existsSync(envPath) && typeof process.loadEnvFile === "function") {
-  try {
-    process.loadEnvFile(envPath);
-  } catch {}
-}
-
-const { Client } = pg;
-const url = process.env.DATABASE_URL;
-
-if (!url) {
+if (!DATABASE_URL) {
   console.log("[db] 未配置 DATABASE_URL，跳过迁移");
   process.exit(0);
 }
 
-const client = new Client({ connectionString: url });
+const { default: pg } = await import("pg");
+const { Client } = pg;
+const client = new Client({ connectionString: DATABASE_URL });
 
 try {
   await client.connect();

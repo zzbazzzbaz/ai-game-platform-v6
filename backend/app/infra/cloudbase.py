@@ -32,7 +32,6 @@ from app.constants import (
     CLOUDBASE_SUBMIT_MAX_ATTEMPTS,
     CLOUDBASE_SUBMIT_RETRY_INTERVAL_SECONDS,
     CLOUDBASE_UPLOAD_TIMEOUT_SECONDS,
-    ENV_KEY_DATABASE_URL,
     TCB_API_ENDPOINT,
     TCBR_API_ENDPOINT,
 )
@@ -203,13 +202,9 @@ class CloudBaseClient:
             time.sleep(CLOUDBASE_POLL_INTERVAL_SECONDS)
         raise CloudBaseError("等待 CloudBase 云托管服务就绪超时（15 分钟）")
 
-    async def deploy_package(
-        self, game_id: uuid.UUID, zip_bytes: bytes, *, db_url: str | None
-    ) -> str:
+    async def deploy_package(self, game_id: uuid.UUID, zip_bytes: bytes) -> str:
         server_name = self.server_name(game_id)
         env_vars = {"PORT": str(CLOUDBASE_CONTAINER_PORT), "NODE_ENV": "production"}
-        if db_url:
-            env_vars[ENV_KEY_DATABASE_URL] = db_url
 
         prev_time = await asyncio.to_thread(self._submit_deploy_sync, server_name, zip_bytes, env_vars)
         base_url = await asyncio.to_thread(self._poll_ready_sync, server_name, prev_time)

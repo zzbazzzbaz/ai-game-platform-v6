@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.constants import (
+    GAME_DB_LOCK_DIGEST_KEY,
     SANDBOX_GAME_LOCK_DIGEST_KEY,
     SANDBOX_SWEEP_ADVISORY_LOCK_KEY,
 )
@@ -17,15 +18,28 @@ from app.constants import (
 logger = logging.getLogger(__name__)
 
 
-def game_advisory_lock_key(game_id: uuid.UUID) -> int:
-    """将游戏 UUID 映射为与全局巡检锁互斥的 PostgreSQL 64 位有符号咨询锁 key。"""
-    digest = hashlib.blake2b(
-        game_id.bytes, key=SANDBOX_GAME_LOCK_DIGEST_KEY, digest_size=8
-    ).digest()
+def _scoped_advisory_lock_key(
+    game_id: uuid.UUID, digest_key: bytes, *, collision_xor: int
+) -> int:
+    digest = hashlib.blake2b(game_id.bytes, key=digest_key, digest_size=8).digest()
     key = int.from_bytes(digest, "big", signed=True)
     if key == SANDBOX_SWEEP_ADVISORY_LOCK_KEY:
-        key ^= 1
+        key ^= collision_xor
     return key
+
+
+def game_advisory_lock_key(game_id: uuid.UUID) -> int:
+    """将游戏 UUID 映射为与全局巡检锁互斥的 PostgreSQL 64 位有符号咨询锁 key。"""
+    return _scoped_advisory_lock_key(
+        game_id, SANDBOX_GAME_LOCK_DIGEST_KEY, collision_xor=1
+    )
+
+
+def game_db_advisory_lock_key(game_id: uuid.UUID) -> int:
+    """将游戏 UUID 映射为数据库开通专用的 PostgreSQL 64 位有符号咨询锁 key。"""
+    return _scoped_advisory_lock_key(
+        game_id, GAME_DB_LOCK_DIGEST_KEY, collision_xor=2
+    )
 
 
 class PgAdvisoryLocker:
@@ -126,3 +140,8 @@ class PgAdvisoryLocker:
     async def try_sweep_lock(self) -> AsyncIterator[bool]:
         async with self.try_lock(SANDBOX_SWEEP_ADVISORY_LOCK_KEY) as acquired:
             yield acquired
+
+    @asynccontextmanager
+    async def game_db_lock(self, game_id: uuid.UUID) -> AsyncIterator[None]:
+        async with self.lock(game_db_advisory_lock_key(game_id)):
+            yield

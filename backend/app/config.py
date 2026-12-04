@@ -48,15 +48,12 @@ class Settings(BaseSettings):
     oss_prefix: str
 
     # Game DB
-    pg_admin_host: str
-    pg_admin_port: int
     pg_admin_user: str
     pg_admin_password: str
     pg_admin_db: str
     game_db_host: str
     game_db_port: int
     game_db_sslmode: str
-    game_db_password_master_secret: str
 
     # CloudBase
     tencent_secret_id: str

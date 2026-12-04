@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
-import hmac
+import secrets
 import uuid
 
 import psycopg
@@ -13,6 +11,7 @@ from app.config import settings
 from app.constants import (
     GAME_PG_CONNECT_TIMEOUT_SECONDS,
     GAME_PG_DB_PREFIX,
+    GAME_PG_PASSWORD_BYTES,
     GAME_PG_ROLE_SUFFIX,
 )
 
@@ -24,19 +23,14 @@ def game_sid(game_id: uuid.UUID | str) -> str:
 class GamePgClient:
     """北京独立游戏业务 PostgreSQL 管理员驱动（按游戏隔离建库与授权）。"""
 
-    def _derive_password(self, game_id: uuid.UUID) -> str:
-        digest = hmac.new(
-            settings.game_db_password_master_secret.encode("utf-8"),
-            str(game_id).encode("utf-8"),
-            hashlib.sha256,
-        ).digest()
-        return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("utf-8")
+    @staticmethod
+    def _generate_password() -> str:
+        return secrets.token_urlsafe(GAME_PG_PASSWORD_BYTES)
 
-    def build_url(self, game_id: uuid.UUID) -> str:
+    def build_url(self, game_id: uuid.UUID, password: str) -> str:
         sid = game_sid(game_id)
         dbname = f"{GAME_PG_DB_PREFIX}{sid}"
         role = f"{GAME_PG_DB_PREFIX}{sid}{GAME_PG_ROLE_SUFFIX}"
-        password = self._derive_password(game_id)
         return (
             f"postgresql://{role}:{password}"
             f"@{settings.game_db_host}:{settings.game_db_port}/{dbname}"
@@ -47,11 +41,11 @@ class GamePgClient:
         sid = game_sid(game_id)
         dbname = f"{GAME_PG_DB_PREFIX}{sid}"
         role = f"{GAME_PG_DB_PREFIX}{sid}{GAME_PG_ROLE_SUFFIX}"
-        password = self._derive_password(game_id)
+        password = self._generate_password()
 
         with psycopg.connect(
-            host=settings.pg_admin_host,
-            port=settings.pg_admin_port,
+            host=settings.game_db_host,
+            port=settings.game_db_port,
             dbname=settings.pg_admin_db,
             user=settings.pg_admin_user,
             password=settings.pg_admin_password,
@@ -90,8 +84,8 @@ class GamePgClient:
                 )
 
         with psycopg.connect(
-            host=settings.pg_admin_host,
-            port=settings.pg_admin_port,
+            host=settings.game_db_host,
+            port=settings.game_db_port,
             dbname=dbname,
             user=settings.pg_admin_user,
             password=settings.pg_admin_password,
@@ -106,7 +100,7 @@ class GamePgClient:
                     )
                 )
 
-        return self.build_url(game_id)
+        return self.build_url(game_id, password)
 
     async def provision_database(self, game_id: uuid.UUID) -> str:
         return await asyncio.to_thread(self._provision_sync, game_id)
