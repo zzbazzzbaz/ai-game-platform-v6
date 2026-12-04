@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
@@ -11,43 +12,25 @@ from app.constants import INITIAL_CONVERSATION_TITLE
 from app.exceptions import NotFoundError
 from app.models.conversation import Conversation
 from app.models.game import Game
-from app.schemas.game import (
-    DatabaseUrlOut,
-    GameOut,
-    SandboxHeartbeatOut,
-    SandboxOpenOut,
-)
-from app.services.game_db_service import GameDbService
 from app.services.sandbox_manager import SandboxManager
 
 
+@dataclass(frozen=True)
+class GameSummary:
+    game: Game
+    default_conversation_id: uuid.UUID | None
+
+
 class GameService:
-    """游戏项目 CRUD、归属鉴权与沙盒/数据库入口编排服务。"""
+    """游戏项目 CRUD 与归属鉴权服务。"""
 
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         sandbox_manager: SandboxManager,
-        game_db_service: GameDbService,
     ) -> None:
         self._sessions = session_factory
         self._sandbox_manager = sandbox_manager
-        self._game_db = game_db_service
-
-    @staticmethod
-    def _to_game_out(game: Game, default_conversation_id: uuid.UUID | None) -> GameOut:
-        return GameOut(
-            id=game.id,
-            name=game.name,
-            sandbox_id=game.sandbox_id,
-            sandbox_expires_at=game.sandbox_expires_at,
-            has_snapshot=bool(game.snapshot_key),
-            db_url=game.db_url,
-            public_url=game.public_url,
-            default_conversation_id=default_conversation_id,
-            created_at=game.created_at,
-            updated_at=game.updated_at,
-        )
 
     @staticmethod
     async def _fetch_owned_game(
@@ -77,7 +60,7 @@ class GameService:
         async with self._sessions() as db:
             return await self._fetch_owned_game(db, game_id, user_id)
 
-    async def list_games(self, user_id: uuid.UUID) -> list[GameOut]:
+    async def list_games(self, user_id: uuid.UUID) -> list[GameSummary]:
         async with self._sessions() as db:
             games = (
                 await db.scalars(
@@ -85,9 +68,9 @@ class GameService:
                 )
             ).all()
             latest_convs = await self._get_latest_conversation_ids(db, [g.id for g in games])
-            return [self._to_game_out(g, latest_convs.get(g.id)) for g in games]
+            return [GameSummary(game=g, default_conversation_id=latest_convs.get(g.id)) for g in games]
 
-    async def create_game(self, user_id: uuid.UUID, name: str) -> GameOut:
+    async def create_game(self, user_id: uuid.UUID, name: str) -> GameSummary:
         async with self._sessions() as db:
             game = Game(user_id=user_id, name=name.strip())
             db.add(game)
@@ -99,49 +82,18 @@ class GameService:
             db.add(conv)
             await db.commit()
             await db.refresh(game)
-            return self._to_game_out(game, conv.id)
+            return GameSummary(game=game, default_conversation_id=conv.id)
 
-    async def get_game(self, game_id: uuid.UUID, user_id: uuid.UUID) -> GameOut:
+    async def get_game(self, game_id: uuid.UUID, user_id: uuid.UUID) -> GameSummary:
         async with self._sessions() as db:
             game = await self._fetch_owned_game(db, game_id, user_id)
-            latest_conv_id = await db.scalar(
-                select(Conversation.id)
-                .where(Conversation.game_id == game.id)
-                .order_by(Conversation.updated_at.desc())
-                .limit(1)
-            )
-            return self._to_game_out(game, latest_conv_id)
+            latest_convs = await self._get_latest_conversation_ids(db, [game.id])
+            return GameSummary(game=game, default_conversation_id=latest_convs.get(game.id))
 
-    async def delete_game(self, game_id: uuid.UUID, user_id: uuid.UUID) -> None:
-        game = await self.get_owned_game(game_id, user_id)
-        await self._sandbox_manager.cleanup_game(game.id, game.sandbox_id)
+    async def delete_game(self, game_id: uuid.UUID) -> None:
+        await self._sandbox_manager.cleanup_game(game_id)
         async with self._sessions() as db:
-            target = await db.get(Game, game.id)
+            target = await db.get(Game, game_id)
             if target is not None:
                 await db.delete(target)
                 await db.commit()
-
-    async def open_sandbox(self, game_id: uuid.UUID, user_id: uuid.UUID) -> SandboxOpenOut:
-        await self.get_owned_game(game_id, user_id)
-        info = await self._sandbox_manager.ensure(game_id)
-        return SandboxOpenOut(
-            sandbox_id=info.sandbox_id,
-            preview_url=info.preview_url,
-            expires_at=info.expires_at,
-        )
-
-    async def heartbeat_sandbox(
-        self, game_id: uuid.UUID, user_id: uuid.UUID
-    ) -> SandboxHeartbeatOut:
-        await self.get_owned_game(game_id, user_id)
-        sandbox_id, expires_at = await self._sandbox_manager.renew(game_id)
-        return SandboxHeartbeatOut(
-            active=sandbox_id is not None,
-            sandbox_id=sandbox_id,
-            expires_at=expires_at,
-        )
-
-    async def provision_database(self, game_id: uuid.UUID, user_id: uuid.UUID) -> DatabaseUrlOut:
-        await self.get_owned_game(game_id, user_id)
-        db_url = await self._game_db.ensure_database_url(game_id)
-        return DatabaseUrlOut(game_id=game_id, db_url=db_url)

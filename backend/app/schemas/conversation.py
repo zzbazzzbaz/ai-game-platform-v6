@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, StringConstraints
 
 from app.constants import (
     CONVERSATION_TITLE_MAX_LENGTH,
@@ -14,11 +14,14 @@ from app.constants import (
 
 
 class ConversationCreate(BaseModel):
-    title: str = Field(
-        default=NEW_CONVERSATION_TITLE,
-        min_length=CONVERSATION_TITLE_MIN_LENGTH,
-        max_length=CONVERSATION_TITLE_MAX_LENGTH,
-    )
+    title: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=CONVERSATION_TITLE_MIN_LENGTH,
+            max_length=CONVERSATION_TITLE_MAX_LENGTH,
+        ),
+    ] = NEW_CONVERSATION_TITLE
 
 
 class ConversationSummaryOut(BaseModel):

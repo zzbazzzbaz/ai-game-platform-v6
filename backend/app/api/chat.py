@@ -12,7 +12,11 @@ router = APIRouter(tags=["流式对话"])
 
 @router.post("/chat")
 async def chat(request: Request, user: CurrentUser, chat_service: ChatServiceDep) -> Response:
-    return await chat_service.stream_chat(request, user.id)
+    return await chat_service.stream_chat(
+        await request.body(),
+        accept=request.headers.get("accept"),
+        user_id=user.id,
+    )
 
 
 @router.post("/conversations/{conversation_id}/cancel")

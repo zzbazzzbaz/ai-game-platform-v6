@@ -22,12 +22,13 @@ from app.agent.tools.get_database_url import get_database_url
 from app.config import settings
 from app.exceptions import NotFoundError
 from app.infra.cloudbase import CloudBaseClient
-from app.infra.game_pg import GamePgClient, game_sid
+from app.infra.game_pg import GamePgClient
 from app.infra.pg_lock import PgAdvisoryLocker, game_advisory_lock_key, game_db_advisory_lock_key
 from app.models.game import Game
 from app.models.user import User
 from app.services.game_db_service import GameDbService
 from app.services.sandbox_manager import SandboxManager
+from app.utils.ids import game_sid
 
 
 @asynccontextmanager

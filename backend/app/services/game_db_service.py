@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.exceptions import GameDbProvisionError, NotFoundError
@@ -39,10 +40,12 @@ class GameDbService:
                 if game.db_url:
                     return game.db_url
 
-                try:
-                    db_url = await self._game_pg.provision_database(game_id)
-                except Exception as err:
-                    raise GameDbProvisionError(f"数据库开通失败: {err}") from err
-                game.db_url = db_url
+            try:
+                db_url = await self._game_pg.provision_database(game_id)
+            except Exception as err:
+                raise GameDbProvisionError(f"数据库开通失败: {err}") from err
+
+            async with self._sessions() as db:
+                await db.execute(update(Game).where(Game.id == game_id).values(db_url=db_url))
                 await db.commit()
                 return db_url

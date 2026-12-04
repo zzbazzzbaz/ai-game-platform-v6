@@ -32,13 +32,23 @@ class AuthService:
         except VerifyMismatchError:
             return False
 
+    @staticmethod
+    def _sign(payload: str) -> str:
+        return hmac.new(
+            settings.session_secret.encode("utf-8"),
+            payload.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+
+    @staticmethod
+    async def _find_by_username(db: AsyncSession, username: str) -> User | None:
+        return await db.scalar(select(User).where(User.username == username.strip()))
+
     def create_session_token(self, user_id: uuid.UUID) -> str:
         exp = int(time.time()) + settings.session_ttl_seconds
-        payload = f"{user_id}.{exp}".encode()
-        sig = hmac.new(
-            settings.session_secret.encode("utf-8"), payload, hashlib.sha256
-        ).hexdigest()
-        raw = f"{user_id}.{exp}.{sig}".encode()
+        payload = f"{user_id}.{exp}"
+        sig = self._sign(payload)
+        raw = f"{payload}.{sig}".encode()
         return base64.urlsafe_b64encode(raw).decode("utf-8")
 
     def verify_session_token(self, token: str) -> uuid.UUID | None:
@@ -47,11 +57,7 @@ class AuthService:
             uid_str, exp_str, sig = decoded.split(".")
             if int(exp_str) < int(time.time()):
                 return None
-            expected = hmac.new(
-                settings.session_secret.encode("utf-8"),
-                f"{uid_str}.{exp_str}".encode(),
-                hashlib.sha256,
-            ).hexdigest()
+            expected = self._sign(f"{uid_str}.{exp_str}")
             if not hmac.compare_digest(sig, expected):
                 return None
             return uuid.UUID(uid_str)
@@ -61,8 +67,7 @@ class AuthService:
     async def register(self, username: str, password: str) -> tuple[User, str]:
         clean = username.strip()
         async with self._sessions() as db:
-            existing = await db.scalar(select(User).where(User.username == clean))
-            if existing is not None:
+            if await self._find_by_username(db, clean) is not None:
                 raise BadRequestError("该用户名已被注册")
             user = User(username=clean, password_hash=self.hash_password(password))
             db.add(user)
@@ -71,9 +76,8 @@ class AuthService:
         return user, self.create_session_token(user.id)
 
     async def login(self, username: str, password: str) -> tuple[User, str]:
-        clean = username.strip()
         async with self._sessions() as db:
-            user = await db.scalar(select(User).where(User.username == clean))
+            user = await self._find_by_username(db, username)
         if user is None or not self.verify_password(password, user.password_hash):
             raise UnauthorizedError("用户名或密码错误")
         return user, self.create_session_token(user.id)

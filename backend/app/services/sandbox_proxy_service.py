@@ -1,30 +1,48 @@
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Mapping
+from pathlib import Path
 
 import httpx
-from fastapi import Request
 from starlette.responses import Response, StreamingResponse
 
 from app.config import settings
-from app.constants import (
-    SANDBOX_DEV_RELOAD_PATH,
-    SANDBOX_ID_PATTERN,
-    SANDBOX_PROXY_SHIM_MARKER,
-    SANDBOX_PROXY_SHIM_SCRIPT,
-    SANDBOX_PROXY_STRIP_REQ_HEADERS,
-    SANDBOX_PROXY_STRIP_RESP_HEADERS,
-    SANDBOX_PROXY_TIMEOUT_SECONDS,
-)
 from app.exceptions import BadRequestError
+
+SANDBOX_ID_PATTERN = re.compile(r"^sbx-[a-zA-Z0-9-]+$")
+SANDBOX_DEV_RELOAD_PATH = "__dev/reload"
+SANDBOX_PROXY_TIMEOUT_SECONDS = 30.0
+SANDBOX_PROXY_STRIP_REQ_HEADERS = frozenset(
+    {"host", "content-length", "accept-encoding", "connection"}
+)
+SANDBOX_PROXY_STRIP_RESP_HEADERS = frozenset(
+    {
+        "content-disposition",
+        "content-security-policy",
+        "content-encoding",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+    }
+)
+SANDBOX_PROXY_SHIM_MARKER = "data-sbx-shim"
+_SHIM_JS = (
+    Path(__file__).resolve().parents[1] / "assets" / "sandbox_shim.js"
+).read_text(encoding="utf-8").strip()
+# 为旧模板快照动态注入路径重写垫片，兼容任意根路径请求
+SANDBOX_PROXY_SHIM_SCRIPT = f"<script {SANDBOX_PROXY_SHIM_MARKER}>\n{_SHIM_JS}\n</script>"
 
 
 class SandboxProxyService:
     """沙盒同源预览反向代理服务：负责 ID 校验、SSE 透传与 HTML 路径重写垫片注入。"""
 
-    def validate_sandbox_id(self, sandbox_id: str) -> str:
+    def validate_sandbox_id(self, sandbox_id: str) -> None:
         if not SANDBOX_ID_PATTERN.match(sandbox_id):
             raise BadRequestError("非法沙盒 ID")
+
+    def build_upstream_url(self, sandbox_id: str) -> str:
+        self.validate_sandbox_id(sandbox_id)
         return f"https://{settings.sandbox_game_port}-{sandbox_id}.{settings.e2b_domain}"
 
     def build_slash_redirect_url(self, sandbox_id: str, query: str) -> str:
@@ -63,24 +81,28 @@ class SandboxProxyService:
             )
         return html
 
-    async def proxy_request(self, sandbox_id: str, path: str, request: Request) -> Response:
-        upstream_base = self.validate_sandbox_id(sandbox_id)
+    async def proxy_request(
+        self,
+        sandbox_id: str,
+        path: str,
+        *,
+        method: str,
+        query: str,
+        headers: Mapping[str, str],
+        body: bytes,
+    ) -> Response:
+        upstream_base = self.build_upstream_url(sandbox_id)
         target_url = f"{upstream_base}/{path}"
-        if request.url.query:
-            target_url = f"{target_url}?{request.url.query}"
+        if query:
+            target_url = f"{target_url}?{query}"
 
-        req_headers = self.filter_request_headers(request.headers)
-        body = await request.body()
+        req_headers = self.filter_request_headers(headers)
 
         # SSE 长连接单独走流式转发
-        if path == SANDBOX_DEV_RELOAD_PATH or "text/event-stream" in request.headers.get(
-            "accept", ""
-        ):
+        if path == SANDBOX_DEV_RELOAD_PATH or "text/event-stream" in headers.get("accept", ""):
             client = httpx.AsyncClient(timeout=None)
             try:
-                req = client.build_request(
-                    request.method, target_url, headers=req_headers, content=body
-                )
+                req = client.build_request(method, target_url, headers=req_headers, content=body)
                 resp = await client.send(req, stream=True)
             except BaseException:
                 await client.aclose()
@@ -100,7 +122,7 @@ class SandboxProxyService:
         async with httpx.AsyncClient(
             timeout=SANDBOX_PROXY_TIMEOUT_SECONDS, follow_redirects=True
         ) as client:
-            resp = await client.request(request.method, target_url, headers=req_headers, content=body)
+            resp = await client.request(method, target_url, headers=req_headers, content=body)
 
         out_headers = self.filter_response_headers(resp.headers)
         content = resp.content

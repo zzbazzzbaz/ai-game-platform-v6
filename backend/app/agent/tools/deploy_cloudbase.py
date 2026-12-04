@@ -8,11 +8,10 @@ from app.exceptions import DeployBusyError
 
 async def deploy_cloudbase(ctx: RunContext[AgentDeps]) -> str:
     """将当前游戏工作区编译校验后打包发布到腾讯云 CloudBase 云托管。"""
-    # 先在沙盒内执行一次构建校验，确保编译错误能被 Agent 当场发现并修复
-    await ctx.deps.sandbox_manager.verify_build(ctx.deps.game_id)
-
     try:
-        dep = await ctx.deps.deploy_service.trigger_deploy(ctx.deps.game_id, wait=False)
+        dep = await ctx.deps.deploy_service.trigger_deploy(
+            ctx.deps.game_id, precheck_build=True
+        )
     except DeployBusyError as err:
         return str(err)
 

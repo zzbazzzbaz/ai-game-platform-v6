@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
 
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import load_only
 
 from app.constants import (
     AUTO_CONVERSATION_TITLE_MAX_LENGTH,
@@ -17,9 +17,8 @@ from app.constants import (
 from app.exceptions import BadRequestError, NotFoundError
 from app.models.conversation import Conversation
 from app.models.game import Game
-from app.schemas.conversation import ConversationDetailOut, ConversationSummaryOut
-from app.services.game_service import GameService
-from app.services.sandbox_manager import SandboxManager
+from app.services.agent_run_registry import AgentRunRegistry
+from app.utils.time import utc_now
 
 
 class ConversationService:
@@ -28,81 +27,63 @@ class ConversationService:
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
-        game_service: GameService,
-        sandbox_manager: SandboxManager,
+        run_registry: AgentRunRegistry,
     ) -> None:
         self._sessions = session_factory
-        self._game_service = game_service
-        self._sandbox_manager = sandbox_manager
+        self._run_registry = run_registry
+
+    @staticmethod
+    async def _fetch_owned(
+        db: AsyncSession, conversation_id: uuid.UUID, user_id: uuid.UUID
+    ) -> Conversation:
+        conv = await db.get(Conversation, conversation_id)
+        if conv is None or conv.user_id != user_id:
+            raise NotFoundError("会话不存在")
+        return conv
 
     async def get_owned_conversation(
         self, conversation_id: uuid.UUID, user_id: uuid.UUID
     ) -> Conversation:
         async with self._sessions() as db:
-            conv = await db.get(Conversation, conversation_id)
-        if conv is None or conv.user_id != user_id:
-            raise NotFoundError("会话不存在")
-        return conv
+            return await self._fetch_owned(db, conversation_id, user_id)
 
-    async def list_conversations(
-        self, game_id: uuid.UUID, user_id: uuid.UUID
-    ) -> list[ConversationSummaryOut]:
-        await self._game_service.get_owned_game(game_id, user_id)
+    async def list_conversations(self, game_id: uuid.UUID) -> list[Conversation]:
         async with self._sessions() as db:
             rows = (
-                await db.execute(
-                    select(
-                        Conversation.id,
-                        Conversation.game_id,
-                        Conversation.title,
-                        Conversation.created_at,
-                        Conversation.updated_at,
+                await db.scalars(
+                    select(Conversation)
+                    .options(
+                        load_only(
+                            Conversation.id,
+                            Conversation.game_id,
+                            Conversation.user_id,
+                            Conversation.title,
+                            Conversation.created_at,
+                            Conversation.updated_at,
+                        )
                     )
                     .where(Conversation.game_id == game_id)
                     .order_by(Conversation.updated_at.desc())
                 )
             ).all()
-        return [
-            ConversationSummaryOut(
-                id=r.id,
-                game_id=r.game_id,
-                title=r.title,
-                created_at=r.created_at,
-                updated_at=r.updated_at,
-            )
-            for r in rows
-        ]
+            return list(rows)
 
     async def create_conversation(
         self, game_id: uuid.UUID, user_id: uuid.UUID, title: str
-    ) -> ConversationSummaryOut:
-        await self._game_service.get_owned_game(game_id, user_id)
+    ) -> Conversation:
         async with self._sessions() as db:
             conv = Conversation(game_id=game_id, user_id=user_id, title=title.strip())
             db.add(conv)
             await db.commit()
             await db.refresh(conv)
-            return ConversationSummaryOut.model_validate(conv)
+            return conv
 
-    async def get_conversation_detail(
-        self, conversation_id: uuid.UUID, user_id: uuid.UUID
-    ) -> ConversationDetailOut:
-        conv = await self.get_owned_conversation(conversation_id, user_id)
-        return ConversationDetailOut(
-            id=conv.id,
-            game_id=conv.game_id,
-            title=conv.title,
-            messages=conv.ui_messages or [],
-            is_running=await self._sandbox_manager.is_run_active(conv.game_id),
-            created_at=conv.created_at,
-            updated_at=conv.updated_at,
-        )
+    async def is_game_running(self, game_id: uuid.UUID) -> bool:
+        return await self._run_registry.is_run_active(game_id)
 
     async def delete_conversation(self, conversation_id: uuid.UUID, user_id: uuid.UUID) -> None:
         async with self._sessions() as db:
-            conv = await db.get(Conversation, conversation_id)
-            if conv is None or conv.user_id != user_id:
-                raise NotFoundError("会话不存在")
+            conv = await self._fetch_owned(db, conversation_id, user_id)
             count = await db.scalar(
                 select(func.count())
                 .select_from(Conversation)
@@ -120,9 +101,7 @@ class ConversationService:
         latest_user_text: str | None,
     ) -> Conversation:
         async with self._sessions() as db:
-            conv = await db.get(Conversation, conversation_id)
-            if conv is None or conv.user_id != user_id:
-                raise NotFoundError("会话不存在")
+            conv = await self._fetch_owned(db, conversation_id, user_id)
             if (
                 conv.title in UNTITLED_CONVERSATION_TITLES
                 and not conv.messages
@@ -143,14 +122,12 @@ class ConversationService:
         ui_objs = VercelAIAdapter.dump_messages(all_messages, sdk_version=VERCEL_AI_SDK_VERSION)
         ui_msgs = [m.model_dump(mode="json", by_alias=True, exclude_none=True) for m in ui_objs]
 
-        now = datetime.now(UTC)
         async with self._sessions() as db:
             conv = await db.get(Conversation, conversation_id)
             if conv is not None:
                 conv.messages = raw_msgs
                 conv.ui_messages = ui_msgs
-                conv.updated_at = now
-            game = await db.get(Game, game_id)
-            if game is not None:
-                game.updated_at = now
+            await db.execute(
+                update(Game).where(Game.id == game_id).values(updated_at=utc_now())
+            )
             await db.commit()

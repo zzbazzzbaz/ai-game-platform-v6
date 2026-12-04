@@ -14,6 +14,7 @@ from app.infra.observability import init_observability, shutdown_observability
 from app.infra.oss import OssClient
 from app.infra.pg_lock import PgAdvisoryLocker
 from app.infra.sandbox import SandboxClient
+from app.services.agent_run_registry import AgentRunRegistry
 from app.services.auth_service import AuthService
 from app.services.chat_service import ChatService
 from app.services.conversation_service import ConversationService
@@ -35,29 +36,30 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     game_pg_client = GamePgClient()
     cloudbase_client = CloudBaseClient()
 
-    agent_runtime = GameAgentRuntime(sandbox_client.e2b)
-
     pg_locker = PgAdvisoryLocker(engine)
     auth_service = AuthService(async_session_factory)
     sandbox_proxy_service = SandboxProxyService()
+    run_registry = AgentRunRegistry(async_session_factory)
     sandbox_manager = SandboxManager(
         sandbox_client, oss_client, async_session_factory, pg_locker
     )
     sandbox_scheduler = SandboxScheduler(sandbox_manager, pg_locker)
     game_db_service = GameDbService(game_pg_client, async_session_factory, pg_locker)
-    game_service = GameService(async_session_factory, sandbox_manager, game_db_service)
+    game_service = GameService(async_session_factory, sandbox_manager)
     deploy_service = DeployService(
         sandbox_manager,
+        sandbox_client,
         oss_client,
         cloudbase_client,
         async_session_factory,
-        game_service,
+        pg_locker,
     )
-    conversation_service = ConversationService(
-        async_session_factory, game_service, sandbox_manager
+    conversation_service = ConversationService(async_session_factory, run_registry)
+    agent_runtime = GameAgentRuntime(
+        sandbox_client, sandbox_manager, game_db_service, deploy_service
     )
     chat_service = ChatService(
-        conversation_service, sandbox_manager, game_db_service, deploy_service, agent_runtime
+        conversation_service, run_registry, sandbox_manager, agent_runtime
     )
 
     await deploy_service.fail_interrupted_deployments()
@@ -71,7 +73,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.deploy_service = deploy_service
     app.state.conversation_service = conversation_service
     app.state.chat_service = chat_service
-    app.state.agent_runtime = agent_runtime
 
     sandbox_scheduler.start()
     logger.info("AI 游戏平台 V6 后端启动完成，APScheduler + PG 咨询锁沙盒巡检已开启")
@@ -80,5 +81,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         await sandbox_scheduler.shutdown()
+        await run_registry.shutdown()
         shutdown_observability()
         await close_db()

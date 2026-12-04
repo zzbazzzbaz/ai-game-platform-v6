@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import uuid
 from typing import Annotated
 
 from fastapi import Cookie, Depends, Request
 
-from app.agent.runtime import GameAgentRuntime
 from app.config import settings
 from app.models.user import User
 from app.services.auth_service import AuthService
@@ -49,10 +49,6 @@ def get_deploy_service(request: Request) -> DeployService:
     return request.app.state.deploy_service
 
 
-def get_agent_runtime(request: Request) -> GameAgentRuntime:
-    return request.app.state.agent_runtime
-
-
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 GameServiceDep = Annotated[GameService, Depends(get_game_service)]
 ConversationServiceDep = Annotated[ConversationService, Depends(get_conversation_service)]
@@ -61,7 +57,6 @@ SandboxManagerDep = Annotated[SandboxManager, Depends(get_sandbox_manager)]
 SandboxProxyServiceDep = Annotated[SandboxProxyService, Depends(get_sandbox_proxy_service)]
 GameDbServiceDep = Annotated[GameDbService, Depends(get_game_db_service)]
 DeployServiceDep = Annotated[DeployService, Depends(get_deploy_service)]
-AgentRuntimeDep = Annotated[GameAgentRuntime, Depends(get_agent_runtime)]
 
 
 async def get_current_user(
@@ -72,3 +67,11 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+async def require_game_owner(
+    game_id: uuid.UUID,
+    user: CurrentUser,
+    game_service: GameServiceDep,
+) -> None:
+    await game_service.get_owned_game(game_id, user.id)

@@ -2,12 +2,19 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from enum import StrEnum
 
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.constants import DEPLOYMENT_STATUS_MAX_LENGTH, DeploymentStatus
+from app.constants import DEPLOYMENT_STATUS_MAX_LENGTH
 from app.models.base import Base
+
+
+class DeploymentStatus(StrEnum):
+    DEPLOYING = "deploying"
+    DEPLOYED = "deployed"
+    FAILED = "failed"
 
 
 class Deployment(Base):

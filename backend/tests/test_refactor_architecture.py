@@ -2,21 +2,28 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import inspect
+import io
+import re
+import tarfile
 import time
 import uuid
+import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.constants import (
     AUTO_CONVERSATION_TITLE_MAX_LENGTH,
     INITIAL_CONVERSATION_TITLE,
-    SANDBOX_PROXY_SHIM_MARKER,
     VERCEL_AI_SDK_VERSION,
 )
 from app.deps import (
@@ -24,7 +31,9 @@ from app.deps import (
     get_chat_service,
     get_current_user,
     get_deploy_service,
+    get_game_db_service,
     get_game_service,
+    get_sandbox_manager,
     get_sandbox_proxy_service,
 )
 from app.exceptions import (
@@ -41,15 +50,24 @@ from app.exceptions import (
     UnauthorizedError,
     UnprocessableError,
 )
+from app.infra.cloudbase import CloudBaseClient
+from app.infra.sandbox import SandboxClient
 from app.main import app
 from app.models import Base
+from app.schemas.auth import AuthRequest
+from app.schemas.conversation import ConversationCreate
+from app.schemas.game import GameCreate
 from app.services.auth_service import AuthService
 from app.services.chat_service import ChatService
 from app.services.conversation_service import ConversationService
-from app.services.deploy_service import DeployService
+from app.services.deploy_service import DeployService, _tar_gz_to_zip
 from app.services.game_db_service import GameDbService
 from app.services.game_service import GameService
-from app.services.sandbox_proxy_service import SandboxProxyService
+from app.services.sandbox_proxy_service import (
+    SANDBOX_PROXY_SHIM_MARKER,
+    SandboxProxyService,
+)
+from app.utils.async_stream import run_detached_stream
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 
@@ -79,29 +97,37 @@ def test_app_error_handler_maps_domain_exceptions_to_http_responses() -> None:
         assert res.status_code == 401
         assert res.json() == {"detail": "用户名或密码错误"}
 
+        gid = uuid.uuid4()
+        fake_game = MagicMock(id=gid, user_id=fake_user.id)
         mock_game = MagicMock()
         mock_game.get_game = AsyncMock(side_effect=NotFoundError("游戏项目不存在"))
-        mock_game.open_sandbox = AsyncMock(side_effect=SandboxInfraError("沙盒不可用"))
-        mock_game.provision_database = AsyncMock(
-            side_effect=GameDbProvisionError("数据库开通失败: timeout")
-        )
+        mock_game.get_owned_game = AsyncMock(return_value=fake_game)
         app.dependency_overrides[get_game_service] = lambda: mock_game
 
-        gid = uuid.uuid4()
         res = client.get(f"/api/games/{gid}")
         assert res.status_code == 404
         assert res.json() == {"detail": "游戏项目不存在"}
 
+        mock_sbx = MagicMock()
+        mock_sbx.ensure = AsyncMock(side_effect=SandboxInfraError("沙盒不可用"))
+        app.dependency_overrides[get_sandbox_manager] = lambda: mock_sbx
+
         res = client.post(f"/api/games/{gid}/open")
         assert res.status_code == 503
         assert res.json() == {"detail": "沙盒不可用"}
+
+        mock_game_db = MagicMock()
+        mock_game_db.ensure_database_url = AsyncMock(
+            side_effect=GameDbProvisionError("数据库开通失败: timeout")
+        )
+        app.dependency_overrides[get_game_db_service] = lambda: mock_game_db
 
         res = client.post(f"/api/games/{gid}/database")
         assert res.status_code == 502
         assert res.json() == {"detail": "数据库开通失败: timeout"}
 
         mock_deploy = MagicMock()
-        mock_deploy.trigger_user_deploy = AsyncMock(
+        mock_deploy.trigger_deploy = AsyncMock(
             side_effect=DeployBusyError("版本 v1 正在部署中，请稍候查看进度")
         )
         app.dependency_overrides[get_deploy_service] = lambda: mock_deploy
@@ -168,12 +194,15 @@ def test_auth_service_password_and_session_token(monkeypatch: pytest.MonkeyPatch
 def test_sandbox_proxy_service_validation_headers_and_shim() -> None:
     proxy = SandboxProxyService()
 
-    upstream = proxy.validate_sandbox_id("sbx-abc123")
+    proxy.validate_sandbox_id("sbx-abc123")
+    upstream = proxy.build_upstream_url("sbx-abc123")
     assert upstream.startswith("https://")
     assert "sbx-abc123" in upstream
 
     with pytest.raises(BadRequestError, match="非法沙盒 ID"):
         proxy.validate_sandbox_id("../etc/passwd")
+    with pytest.raises(BadRequestError, match="非法沙盒 ID"):
+        proxy.build_upstream_url("../etc/passwd")
 
     assert proxy.build_slash_redirect_url("sbx-abc123", "") == "/sandbox/sbx-abc123/"
     assert proxy.build_slash_redirect_url("sbx-abc123", "dev=1") == "/sandbox/sbx-abc123/?dev=1"
@@ -228,6 +257,12 @@ def test_sandbox_proxy_route_redirect_and_invalid_id() -> None:
 
 
 def test_chat_service_helpers() -> None:
+    assert ChatService.parse_json_body(b'{"id": "1"}') == {"id": "1"}
+    with pytest.raises(BadRequestError, match="非法 JSON"):
+        ChatService.parse_json_body(b"not-json")
+    with pytest.raises(BadRequestError, match="非法 JSON"):
+        ChatService.parse_json_body(b"[1, 2, 3]")
+
     assert ChatService.extract_latest_user_text({}) is None
     assert ChatService.extract_latest_user_text({"messages": "invalid"}) is None
     assert (
@@ -256,40 +291,52 @@ def test_chat_service_helpers() -> None:
     assert VERCEL_AI_SDK_VERSION == 6
 
 
+def _imported_modules(file_path: Path) -> list[str]:
+    tree = ast.parse(file_path.read_text(encoding="utf-8"))
+    modules: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            modules.append(node.module)
+        elif isinstance(node, ast.Import):
+            modules.extend(alias.name for alias in node.names)
+    return modules
+
+
 def test_architecture_layer_boundaries() -> None:
     # constants.py 和 exceptions.py 不应依赖 app.* 其他模块
     for filename in ("constants.py", "exceptions.py"):
-        tree = ast.parse((APP_DIR / filename).read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module:
-                assert not node.module.startswith("app"), (
-                    f"{filename} 不应导入 {node.module}"
-                )
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert not alias.name.startswith("app"), (
-                        f"{filename} 不应导入 {alias.name}"
-                    )
+        for mod in _imported_modules(APP_DIR / filename):
+            assert not mod.startswith("app"), f"{filename} 不应导入 {mod}"
+
+    # utils/*.py 不应依赖领域/基础设施/路由层
+    utils_forbidden = ("app.models", "app.services", "app.infra", "app.api", "app.schemas", "app.agent")
+    for util_file in sorted((APP_DIR / "utils").glob("*.py")):
+        for mod in _imported_modules(util_file):
+            assert not mod.startswith(utils_forbidden), f"{util_file.name} 违规导入 {mod}"
+
+    # infra/*.py 不应依赖上层模块或同级 infra 模块
+    infra_forbidden = ("app.services", "app.api", "app.schemas", "app.models", "app.infra")
+    for infra_file in sorted((APP_DIR / "infra").glob("*.py")):
+        if infra_file.name == "__init__.py":
+            continue
+        for mod in _imported_modules(infra_file):
+            assert not mod.startswith(infra_forbidden), f"{infra_file.name} 违规导入 {mod}"
+
+    # services/*.py 不应依赖 fastapi、api 路由层或 schema DTO
+    services_forbidden = ("fastapi", "app.api", "app.schemas")
+    for svc_file in sorted((APP_DIR / "services").glob("*.py")):
+        if svc_file.name == "__init__.py":
+            continue
+        for mod in _imported_modules(svc_file):
+            assert not mod.startswith(services_forbidden), f"{svc_file.name} 违规导入 {mod}"
 
     # API 层不应直接导入 sqlalchemy、models、infra、agent 或跨路由模块
-    forbidden_prefixes = ("sqlalchemy", "app.models", "app.infra", "app.agent")
+    api_forbidden = ("sqlalchemy", "app.models", "app.infra", "app.agent", "app.api")
     for api_file in sorted((APP_DIR / "api").glob("*.py")):
         if api_file.name in {"__init__.py", "router.py"}:
             continue
-        tree = ast.parse(api_file.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module:
-                assert not node.module.startswith(forbidden_prefixes), (
-                    f"{api_file.name} 违规导入底层模块 {node.module}"
-                )
-                assert not node.module.startswith("app.api"), (
-                    f"{api_file.name} 不应跨路由导入 {node.module}"
-                )
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert not alias.name.startswith(forbidden_prefixes), (
-                        f"{api_file.name} 违规导入底层模块 {alias.name}"
-                    )
+        for mod in _imported_modules(api_file):
+            assert not mod.startswith(api_forbidden), f"{api_file.name} 违规导入底层模块 {mod}"
 
 
 def test_openapi_routes_and_orm_metadata_contract() -> None:
@@ -331,6 +378,19 @@ def test_openapi_routes_and_orm_metadata_contract() -> None:
     deployments_status_col = Base.metadata.tables["deployments"].columns["status"]
     assert str(deployments_status_col.type) == "VARCHAR(32)"
     assert deployments_status_col.nullable is False
+
+
+def test_all_api_route_path_params_present_in_function_signatures() -> None:
+    param_pattern = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)(?::[^}]+)?\}")
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        path_params = param_pattern.findall(route.path)
+        sig_params = inspect.signature(route.endpoint).parameters
+        for param_name in path_params:
+            assert param_name in sig_params, (
+                f"{route.path} ({route.endpoint.__name__}) 缺少路径参数形参 {param_name}"
+            )
 
 
 class _SessionCtx:
@@ -381,13 +441,13 @@ def test_service_business_rules_with_mocked_sessions() -> None:
     game_db.get = AsyncMock(return_value=game_obj)
     sandbox_mgr = MagicMock()
     sandbox_mgr.cleanup_game = AsyncMock()
-    game_svc = GameService(_make_session_factory(game_db), sandbox_mgr, MagicMock())
+    game_svc = GameService(_make_session_factory(game_db), sandbox_mgr)
 
     with pytest.raises(NotFoundError, match="游戏项目不存在"):
         asyncio.run(game_svc.get_owned_game(game_id, other_user_id))
 
-    asyncio.run(game_svc.delete_game(game_id, user_id))
-    sandbox_mgr.cleanup_game.assert_awaited_once_with(game_id, "sbx-1")
+    asyncio.run(game_svc.delete_game(game_id))
+    sandbox_mgr.cleanup_game.assert_awaited_once_with(game_id)
     game_db.delete.assert_awaited_once_with(game_obj)
     game_db.commit.assert_awaited_once()
 
@@ -402,7 +462,7 @@ def test_service_business_rules_with_mocked_sessions() -> None:
     conv_db = AsyncMock()
     conv_db.get = AsyncMock(return_value=conv_obj)
     conv_db.scalar = AsyncMock(return_value=1)
-    conv_svc = ConversationService(_make_session_factory(conv_db), game_svc, sandbox_mgr)
+    conv_svc = ConversationService(_make_session_factory(conv_db), MagicMock())
 
     with pytest.raises(BadRequestError, match="至少保留一个会话"):
         asyncio.run(conv_svc.delete_conversation(conv_id, user_id))
@@ -428,15 +488,136 @@ def test_service_business_rules_with_mocked_sessions() -> None:
     with pytest.raises(GameDbProvisionError, match="数据库开通失败: pg down"):
         asyncio.run(game_db_svc.ensure_database_url(game_id))
 
-    # 5. DeployService 启动中断部署恢复与鉴权透传
+    # 5. DeployService 启动中断部署恢复
     dep_db = AsyncMock()
     dep_svc = DeployService(
         sandbox_mgr,
         MagicMock(),
         MagicMock(),
+        MagicMock(),
         _make_session_factory(dep_db),
-        game_svc,
+        MagicMock(),
     )
     asyncio.run(dep_svc.fail_interrupted_deployments())
     dep_db.execute.assert_awaited_once()
     dep_db.commit.assert_awaited_once()
+
+
+def test_tar_gz_to_zip_preserves_dotfiles() -> None:
+    tar_buf = io.BytesIO()
+    with tarfile.open(fileobj=tar_buf, mode="w:gz") as tar:
+        dir_info = tarfile.TarInfo("./src")
+        dir_info.type = tarfile.DIRTYPE
+        tar.addfile(dir_info)
+
+        files = {
+            "./.dockerignore": b"node_modules\n",
+            "./.npmrc": b"registry=https://registry.npmjs.org\n",
+            "./Dockerfile": b"FROM node:22\n",
+            "./src/.keep": b"",
+        }
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+    zip_bytes = _tar_gz_to_zip(tar_buf.getvalue())
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        assert sorted(zf.namelist()) == [".dockerignore", ".npmrc", "Dockerfile", "src/.keep"]
+        assert zf.read(".dockerignore") == b"node_modules\n"
+        assert zf.read(".npmrc") == b"registry=https://registry.npmjs.org\n"
+
+
+def test_sandbox_client_run_cmd_excludes_stderr_on_success_and_reads_bytes() -> None:
+    client = SandboxClient.__new__(SandboxClient)
+    sandbox = MagicMock()
+
+    ok_res = MagicMock(exit_code=0, stdout="clean-stdout\n", stderr="tar: warning\n")
+    sandbox.commands.run = AsyncMock(return_value=ok_res)
+    out = asyncio.run(client.run_cmd(sandbox, "tar ..."))
+    assert out == "clean-stdout\n"
+
+    err_res = MagicMock(exit_code=2, stdout="out-part ", stderr="err-part")
+    sandbox.commands.run = AsyncMock(return_value=err_res)
+    with pytest.raises(SandboxInfraError, match="沙盒命令退出码 2: out-part err-part"):
+        asyncio.run(client.run_cmd(sandbox, "bad-cmd"))
+
+    sandbox.files.read = AsyncMock(return_value=bytearray(b"\x1f\x8bzip-data"))
+    raw = asyncio.run(client.read_file_bytes(sandbox, "/tmp/a.tar.gz"))
+    assert raw == b"\x1f\x8bzip-data"
+    assert isinstance(raw, bytes)
+
+    sandbox.files.read = AsyncMock(side_effect=RuntimeError("no file"))
+    with pytest.raises(SandboxInfraError, match="读取沙盒文件失败"):
+        asyncio.run(client.read_file_bytes(sandbox, "/tmp/missing.tar.gz"))
+
+
+def test_cloudbase_health_check_raises_when_never_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = CloudBaseClient.__new__(CloudBaseClient)
+    client._submit_deploy_sync = MagicMock(return_value="t0")  # type: ignore[method-assign]
+    client._poll_ready_sync = MagicMock(return_value="https://demo.tcloudbase.app")  # type: ignore[method-assign]
+
+    class _FailResp:
+        status_code = 503
+
+    class _FailAsyncClient:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> _FailAsyncClient:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def get(self, _url: str) -> _FailResp:
+            return _FailResp()
+
+    monkeypatch.setattr("app.infra.cloudbase.CLOUDBASE_HEALTH_CHECK_MAX_ATTEMPTS", 2)
+    monkeypatch.setattr("app.infra.cloudbase.CLOUDBASE_HEALTH_CHECK_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(httpx, "AsyncClient", _FailAsyncClient)
+
+    with pytest.raises(CloudBaseError, match="HTTP 503"):
+        asyncio.run(client.deploy_package(uuid.uuid4(), b"zip-bytes"))
+
+
+def test_run_detached_stream_completes_producer_on_early_disconnect() -> None:
+    async def scenario() -> None:
+        task_set: set[asyncio.Task[None]] = set()
+        producer_finished = asyncio.Event()
+
+        async def producer(emit: AsyncMock) -> None:
+            await emit("chunk-1")
+            await asyncio.sleep(0.05)
+            await emit("chunk-2")
+            producer_finished.set()
+
+        stream = run_detached_stream(producer, task_set=task_set)
+        received: list[str] = []
+        async for item in stream:
+            received.append(item)
+            break  # 模拟客户端断开
+
+        assert received == ["chunk-1"]
+        await asyncio.wait_for(producer_finished.wait(), timeout=1.0)
+        await asyncio.sleep(0)
+        assert not task_set
+
+    asyncio.run(scenario())
+
+
+def test_input_schemas_strip_whitespace_and_reject_blank() -> None:
+    auth = AuthRequest(username="  alice  ", password="secret")
+    assert auth.username == "alice"
+    with pytest.raises(ValidationError):
+        AuthRequest(username="   ", password="secret")
+
+    game = GameCreate(name="  My Game  ")
+    assert game.name == "My Game"
+    with pytest.raises(ValidationError):
+        GameCreate(name="   ")
+
+    conv = ConversationCreate(title="  第一轮  ")
+    assert conv.title == "第一轮"
+    with pytest.raises(ValidationError):
+        ConversationCreate(title="   ")

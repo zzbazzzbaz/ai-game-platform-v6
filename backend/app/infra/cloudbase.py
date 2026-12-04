@@ -5,6 +5,7 @@ import json
 import logging
 import time
 import uuid
+from typing import Any
 
 import httpx
 from tencentcloud.common import credential
@@ -17,28 +18,27 @@ from tencentcloud.tcbr.v20220217 import models as tcbr_models
 from tencentcloud.tcbr.v20220217 import tcbr_client
 
 from app.config import settings
-from app.constants import (
-    CLOUDBASE_CONTAINER_PORT,
-    CLOUDBASE_FAILED_RECORD_STATUSES,
-    CLOUDBASE_HEALTH_CHECK_INTERVAL_SECONDS,
-    CLOUDBASE_HEALTH_CHECK_MAX_ATTEMPTS,
-    CLOUDBASE_HEALTH_CHECK_PATH,
-    CLOUDBASE_HEALTH_CHECK_TIMEOUT_SECONDS,
-    CLOUDBASE_ONLINE_SERVER_STATUSES,
-    CLOUDBASE_POLL_INTERVAL_SECONDS,
-    CLOUDBASE_POLL_TIMEOUT_SECONDS,
-    CLOUDBASE_READY_RECORD_STATUS,
-    CLOUDBASE_SERVER_PREFIX,
-    CLOUDBASE_SUBMIT_MAX_ATTEMPTS,
-    CLOUDBASE_SUBMIT_RETRY_INTERVAL_SECONDS,
-    CLOUDBASE_UPLOAD_TIMEOUT_SECONDS,
-    TCB_API_ENDPOINT,
-    TCBR_API_ENDPOINT,
-)
 from app.exceptions import CloudBaseError
-from app.infra.game_pg import game_sid
+from app.utils.ids import game_sid
 
 logger = logging.getLogger(__name__)
+
+TCB_API_ENDPOINT = "tcb.tencentcloudapi.com"
+TCBR_API_ENDPOINT = "tcbr.tencentcloudapi.com"
+CLOUDBASE_SERVER_PREFIX = "g-"
+CLOUDBASE_CONTAINER_PORT = 3000
+CLOUDBASE_UPLOAD_TIMEOUT_SECONDS = 300.0
+CLOUDBASE_SUBMIT_MAX_ATTEMPTS = 12
+CLOUDBASE_SUBMIT_RETRY_INTERVAL_SECONDS = 20
+CLOUDBASE_POLL_TIMEOUT_SECONDS = 900
+CLOUDBASE_POLL_INTERVAL_SECONDS = 10
+CLOUDBASE_FAILED_RECORD_STATUSES = frozenset({"fail", "failed", "error", "build_fail"})
+CLOUDBASE_ONLINE_SERVER_STATUSES = frozenset({"", "running", "normal", "online"})
+CLOUDBASE_READY_RECORD_STATUS = "normal"
+CLOUDBASE_HEALTH_CHECK_PATH = "/api/health"
+CLOUDBASE_HEALTH_CHECK_TIMEOUT_SECONDS = 20.0
+CLOUDBASE_HEALTH_CHECK_MAX_ATTEMPTS = 40
+CLOUDBASE_HEALTH_CHECK_INTERVAL_SECONDS = 5
 
 
 class CloudBaseClient:
@@ -57,25 +57,31 @@ class CloudBaseClient:
     def server_name(game_id: uuid.UUID) -> str:
         return f"{CLOUDBASE_SERVER_PREFIX}{game_sid(game_id)}"
 
+    @staticmethod
+    def _server_req[ReqT](req_cls: type[ReqT], server_name: str) -> ReqT:
+        req: Any = req_cls()
+        req.EnvId = settings.tcb_env_id
+        req.ServerName = server_name
+        return req
+
+    def _latest_deploy_record(self, server_name: str) -> tcbr_models.DeployRecord | None:
+        req = self._server_req(tcbr_models.DescribeCloudRunDeployRecordRequest, server_name)
+        resp = self._tcbr.DescribeCloudRunDeployRecord(req)
+        records = resp.DeployRecords or []
+        if not records:
+            return None
+        return max(records, key=lambda r: r.DeployTime or "")
+
     def _latest_deploy_time(self, server_name: str) -> str | None:
         try:
-            req = tcbr_models.DescribeCloudRunDeployRecordRequest()
-            req.EnvId = settings.tcb_env_id
-            req.ServerName = server_name
-            resp = self._tcbr.DescribeCloudRunDeployRecord(req)
-            records = resp.DeployRecords or []
-            if not records:
-                return None
-            latest = max(records, key=lambda r: r.DeployTime or "")
-            return latest.DeployTime
+            latest = self._latest_deploy_record(server_name)
+            return latest.DeployTime if latest is not None else None
         except TencentCloudSDKException:
             return None
 
     def _server_exists(self, server_name: str) -> bool:
         try:
-            req = tcbr_models.DescribeCloudRunServerDetailRequest()
-            req.EnvId = settings.tcb_env_id
-            req.ServerName = server_name
+            req = self._server_req(tcbr_models.DescribeCloudRunServerDetailRequest, server_name)
             self._tcbr.DescribeCloudRunServerDetail(req)
             return True
         except TencentCloudSDKException:
@@ -135,20 +141,15 @@ class CloudBaseClient:
         exists = self._server_exists(server_name)
         for attempt in range(CLOUDBASE_SUBMIT_MAX_ATTEMPTS):
             try:
-                if exists:
-                    req = tcbr_models.UpdateCloudRunServerRequest()
-                    req.EnvId = settings.tcb_env_id
-                    req.ServerName = server_name
-                    req.DeployInfo = deploy_info
-                    req.Items = items
-                    self._tcbr.UpdateCloudRunServer(req)
-                else:
-                    req = tcbr_models.CreateCloudRunServerRequest()
-                    req.EnvId = settings.tcb_env_id
-                    req.ServerName = server_name
-                    req.DeployInfo = deploy_info
-                    req.Items = items
-                    self._tcbr.CreateCloudRunServer(req)
+                req_cls, action = (
+                    (tcbr_models.UpdateCloudRunServerRequest, self._tcbr.UpdateCloudRunServer)
+                    if exists
+                    else (tcbr_models.CreateCloudRunServerRequest, self._tcbr.CreateCloudRunServer)
+                )
+                req: Any = self._server_req(req_cls, server_name)
+                req.DeployInfo = deploy_info
+                req.Items = items
+                action(req)
                 return prev_time
             except TencentCloudSDKException as err:
                 msg = str(err)
@@ -163,24 +164,19 @@ class CloudBaseClient:
         raise CloudBaseError("云托管服务持续繁忙，提交超时")
 
     def _poll_ready_sync(self, server_name: str, prev_deploy_time: str | None) -> str:
-        deadline = time.time() + CLOUDBASE_POLL_TIMEOUT_SECONDS
-        while time.time() < deadline:
+        deadline = time.monotonic() + CLOUDBASE_POLL_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
             try:
-                detail_req = tcbr_models.DescribeCloudRunServerDetailRequest()
-                detail_req.EnvId = settings.tcb_env_id
-                detail_req.ServerName = server_name
+                detail_req = self._server_req(
+                    tcbr_models.DescribeCloudRunServerDetailRequest, server_name
+                )
                 detail = self._tcbr.DescribeCloudRunServerDetail(detail_req)
                 base_info = detail.BaseInfo
                 domain = (base_info.DefaultDomainName or "").strip() if base_info else ""
                 status = (base_info.Status or "").lower() if base_info else ""
 
-                rec_req = tcbr_models.DescribeCloudRunDeployRecordRequest()
-                rec_req.EnvId = settings.tcb_env_id
-                rec_req.ServerName = server_name
-                rec_resp = self._tcbr.DescribeCloudRunDeployRecord(rec_req)
-                records = rec_resp.DeployRecords or []
-                if records:
-                    latest = max(records, key=lambda r: r.DeployTime or "")
+                latest = self._latest_deploy_record(server_name)
+                if latest is not None:
                     rec_status = (latest.Status or "").lower()
                     if (
                         latest.DeployTime != prev_deploy_time
@@ -209,7 +205,7 @@ class CloudBaseClient:
         prev_time = await asyncio.to_thread(self._submit_deploy_sync, server_name, zip_bytes, env_vars)
         base_url = await asyncio.to_thread(self._poll_ready_sync, server_name, prev_time)
 
-        # 探测线上容器 /api/health 确保冷启动真正可访问
+        last_error = "无响应"
         async with httpx.AsyncClient(
             timeout=CLOUDBASE_HEALTH_CHECK_TIMEOUT_SECONDS, follow_redirects=True
         ) as client:
@@ -218,8 +214,11 @@ class CloudBaseClient:
                     resp = await client.get(f"{base_url}{CLOUDBASE_HEALTH_CHECK_PATH}")
                     if resp.status_code == 200:
                         return base_url
-                except Exception:
-                    pass
+                    last_error = f"HTTP {resp.status_code}"
+                except Exception as err:
+                    last_error = str(err)
                 await asyncio.sleep(CLOUDBASE_HEALTH_CHECK_INTERVAL_SECONDS)
 
-        return base_url
+        raise CloudBaseError(
+            f"CloudBase 服务健康检查未通过 ({base_url}{CLOUDBASE_HEALTH_CHECK_PATH}): {last_error}"
+        )

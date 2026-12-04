@@ -28,4 +28,11 @@ async def proxy_sandbox(
     request: Request,
     sandbox_proxy_service: SandboxProxyServiceDep,
 ) -> Response:
-    return await sandbox_proxy_service.proxy_request(sandbox_id, path, request)
+    return await sandbox_proxy_service.proxy_request(
+        sandbox_id,
+        path,
+        method=request.method,
+        query=request.url.query,
+        headers=request.headers,
+        body=await request.body(),
+    )

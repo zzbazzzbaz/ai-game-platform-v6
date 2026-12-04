@@ -5,7 +5,7 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
-from app.constants import DeploymentStatus
+from app.models.deployment import DeploymentStatus
 
 
 class DeploymentOut(BaseModel):

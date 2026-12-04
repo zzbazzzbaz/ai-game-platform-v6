@@ -9,13 +9,12 @@ from contextlib import asynccontextmanager, suppress
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from app.constants import (
-    GAME_DB_LOCK_DIGEST_KEY,
-    SANDBOX_GAME_LOCK_DIGEST_KEY,
-    SANDBOX_SWEEP_ADVISORY_LOCK_KEY,
-)
-
 logger = logging.getLogger(__name__)
+
+SANDBOX_SWEEP_ADVISORY_LOCK_KEY = 6000462849283786053
+SANDBOX_GAME_LOCK_DIGEST_KEY = b"aigame-v6-sbx-game"
+GAME_DB_LOCK_DIGEST_KEY = b"aigame-v6-game-db"
+GAME_DEPLOY_LOCK_DIGEST_KEY = b"aigame-v6-game-deploy"
 
 
 def _scoped_advisory_lock_key(
@@ -39,6 +38,13 @@ def game_db_advisory_lock_key(game_id: uuid.UUID) -> int:
     """将游戏 UUID 映射为数据库开通专用的 PostgreSQL 64 位有符号咨询锁 key。"""
     return _scoped_advisory_lock_key(
         game_id, GAME_DB_LOCK_DIGEST_KEY, collision_xor=2
+    )
+
+
+def game_deploy_advisory_lock_key(game_id: uuid.UUID) -> int:
+    """将游戏 UUID 映射为部署触发专用的 PostgreSQL 64 位有符号咨询锁 key。"""
+    return _scoped_advisory_lock_key(
+        game_id, GAME_DEPLOY_LOCK_DIGEST_KEY, collision_xor=3
     )
 
 
@@ -67,8 +73,14 @@ class PgAdvisoryLocker:
         with suppress(BaseException):
             await conn.close()
 
+    @staticmethod
+    async def _safe_close(conn: AsyncConnection) -> None:
+        try:
+            await conn.close()
+        except BaseException:
+            await PgAdvisoryLocker._safe_invalidate_and_close(conn)
+
     async def _release(self, conn: AsyncConnection, key: int) -> None:
-        unlocked = False
         try:
             unlocked = bool(
                 await conn.scalar(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
@@ -78,10 +90,7 @@ class PgAdvisoryLocker:
             return
 
         if unlocked:
-            try:
-                await conn.close()
-            except BaseException:
-                await self._safe_invalidate_and_close(conn)
+            await self._safe_close(conn)
             return
 
         logger.warning("PG 咨询锁释放返回 False，强制废弃连接以释放会话锁 key=%s", key)
@@ -114,10 +123,7 @@ class PgAdvisoryLocker:
             raise
 
         if not acquired:
-            try:
-                await conn.close()
-            except BaseException:
-                await self._safe_invalidate_and_close(conn)
+            await self._safe_close(conn)
             yield False
             return
 
@@ -144,4 +150,9 @@ class PgAdvisoryLocker:
     @asynccontextmanager
     async def game_db_lock(self, game_id: uuid.UUID) -> AsyncIterator[None]:
         async with self.lock(game_db_advisory_lock_key(game_id)):
+            yield
+
+    @asynccontextmanager
+    async def game_deploy_lock(self, game_id: uuid.UUID) -> AsyncIterator[None]:
+        async with self.lock(game_deploy_advisory_lock_key(game_id)):
             yield

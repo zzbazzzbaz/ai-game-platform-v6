@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import tarfile
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from apscheduler.triggers.interval import IntervalTrigger
-from sqlalchemy import pool, update
+from sqlalchemy import pool, select, update
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -17,11 +20,19 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.config import settings
-from app.constants import SANDBOX_SWEEP_ADVISORY_LOCK_KEY, SANDBOX_SWEEP_JOB_ID
-from app.infra.pg_lock import PgAdvisoryLocker, game_advisory_lock_key
+from app.constants import SANDBOX_SWEEP_JOB_ID
+from app.exceptions import DeployBusyError
+from app.infra.pg_lock import (
+    SANDBOX_SWEEP_ADVISORY_LOCK_KEY,
+    PgAdvisoryLocker,
+    game_advisory_lock_key,
+)
+from app.models.deployment import Deployment, DeploymentStatus
 from app.models.game import Game
 from app.models.user import User
+from app.services.agent_run_registry import AgentRunRegistry
 from app.services.conversation_service import ConversationService
+from app.services.deploy_service import DeployService
 from app.services.sandbox_manager import SandboxManager
 from app.services.sandbox_scheduler import SandboxScheduler
 
@@ -74,6 +85,7 @@ def _make_fake_clients() -> tuple[MagicMock, MagicMock]:
     sandbox_client = MagicMock()
     fake_sandbox = MagicMock()
     fake_sandbox.sandbox_id = "sbx-mock-1"
+    sandbox_client.workspace_dir = "/home/user/workspace"
     sandbox_client.connect = AsyncMock(return_value=fake_sandbox)
     sandbox_client.create = AsyncMock(return_value=fake_sandbox)
     sandbox_client.kill = AsyncMock()
@@ -84,10 +96,24 @@ def _make_fake_clients() -> tuple[MagicMock, MagicMock]:
     oss_client.workspace_snapshot_key = MagicMock(
         side_effect=lambda gid: f"snapshots/{gid}/workspace.tar.gz"
     )
+    oss_client.deployment_archive_key = MagicMock(
+        side_effect=lambda gid, seq: f"deployments/{gid}/v{seq}.zip"
+    )
     oss_client.presign_put = AsyncMock(return_value="https://oss.example/put")
+    oss_client.put_bytes = AsyncMock()
     oss_client.exists = AsyncMock(return_value=True)
     oss_client.delete_prefix = AsyncMock()
     return sandbox_client, oss_client
+
+
+def _make_sample_tar_gz() -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        data = b"console.log('ok');\n"
+        info = tarfile.TarInfo("./dist/game.js")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
 
 
 def test_game_advisory_lock_key_deterministic_and_isolated() -> None:
@@ -222,40 +248,32 @@ def test_sandbox_scheduler_apscheduler_and_multi_worker_dedup() -> None:
 
 def test_cross_worker_agent_run_lease_and_cancellation() -> None:
     async def scenario() -> None:
-        async with _isolated_db() as (engine, session_factory, created_user_ids):
+        async with _isolated_db() as (_engine, session_factory, created_user_ids):
             game = await _create_test_game(session_factory, created_user_ids)
-            sbx_client, oss_client = _make_fake_clients()
-            locker = PgAdvisoryLocker(engine)
 
-            mgr_a = SandboxManager(
-                sbx_client,
-                oss_client,
+            reg_a = AgentRunRegistry(
                 session_factory,
-                locker,
-                run_lease_ttl_seconds=0.3,
-                run_heartbeat_interval_seconds=0.05,
+                lease_ttl_seconds=0.3,
+                heartbeat_interval_seconds=0.05,
             )
-            mgr_b = SandboxManager(
-                sbx_client,
-                oss_client,
+            reg_b = AgentRunRegistry(
                 session_factory,
-                locker,
-                run_lease_ttl_seconds=0.3,
-                run_heartbeat_interval_seconds=0.05,
+                lease_ttl_seconds=0.3,
+                heartbeat_interval_seconds=0.05,
             )
 
-            assert await mgr_a.is_run_active(game.id) is False
-            assert await mgr_b.is_run_active(game.id) is False
+            assert await reg_a.is_run_active(game.id) is False
+            assert await reg_b.is_run_active(game.id) is False
 
             # Worker A 抢占运行权，心跳自动续期超过单次租约 TTL 仍保持活跃
-            handle_a = await mgr_a.try_begin_run(game.id)
+            handle_a = await reg_a.try_begin_run(game.id)
             assert handle_a is not None
             await asyncio.sleep(0.4)
-            assert await mgr_b.is_run_active(game.id) is True
-            assert await mgr_b.try_begin_run(game.id) is None
+            assert await reg_b.is_run_active(game.id) is True
+            assert await reg_b.try_begin_run(game.id) is None
 
             # Worker B 发起跨进程取消，Worker A 心跳轮询感知后触发 cancel_token
-            assert await mgr_b.cancel_run(game.id) is True
+            assert await reg_b.cancel_run(game.id) is True
             for _ in range(40):
                 if handle_a.cancel_token.cancelled:
                     break
@@ -263,7 +281,7 @@ def test_cross_worker_agent_run_lease_and_cancellation() -> None:
             assert handle_a.cancel_token.cancelled is True
 
             # 模拟 Worker A 失联停止心跳且租约过期：Worker B 可重新抢占，A 迟到的 end_run 不误清 B
-            entry_a = mgr_a._local_runs[game.id]
+            entry_a = reg_a._local_runs[game.id]
             entry_a.heartbeat_task.cancel()
             try:
                 await entry_a.heartbeat_task
@@ -277,16 +295,16 @@ def test_cross_worker_agent_run_lease_and_cancellation() -> None:
                 )
                 await db.commit()
 
-            handle_b = await mgr_b.try_begin_run(game.id)
+            handle_b = await reg_b.try_begin_run(game.id)
             assert handle_b is not None
             assert handle_b.run_id != handle_a.run_id
 
-            await mgr_a.end_run(game.id, handle_a.run_id)
-            assert await mgr_b.is_run_active(game.id) is True
+            await reg_a.end_run(game.id, handle_a.run_id)
+            assert await reg_b.is_run_active(game.id) is True
 
-            await mgr_b.end_run(game.id, handle_b.run_id)
-            assert await mgr_a.is_run_active(game.id) is False
-            assert await mgr_b.cancel_run(game.id) is False
+            await reg_b.end_run(game.id, handle_b.run_id)
+            assert await reg_a.is_run_active(game.id) is False
+            assert await reg_b.cancel_run(game.id) is False
 
     asyncio.run(scenario())
 
@@ -304,25 +322,20 @@ def test_sandbox_lifecycle_extend_on_active_lock_skip_and_backup_kill() -> None:
             sbx_client, oss_client = _make_fake_clients()
             locker = PgAdvisoryLocker(engine)
 
-            mgr_api = SandboxManager(
-                sbx_client,
-                oss_client,
+            reg_api = AgentRunRegistry(
                 session_factory,
-                locker,
-                run_lease_ttl_seconds=30.0,
-                run_heartbeat_interval_seconds=0.5,
+                lease_ttl_seconds=30.0,
+                heartbeat_interval_seconds=0.5,
             )
             mgr_sweeper = SandboxManager(
                 sbx_client,
                 oss_client,
                 session_factory,
                 locker,
-                run_lease_ttl_seconds=30.0,
-                run_heartbeat_interval_seconds=0.5,
             )
 
             # 1. Agent 在 Worker A 运行中，Worker B 巡检不应销毁沙盒，而是自动顺延 TTL
-            handle = await mgr_api.try_begin_run(game.id)
+            handle = await reg_api.try_begin_run(game.id)
             assert handle is not None
             try:
                 killed = await mgr_sweeper.expire_and_kill(game.id)
@@ -335,7 +348,7 @@ def test_sandbox_lifecycle_extend_on_active_lock_skip_and_backup_kill() -> None:
                     assert refreshed.sandbox_expires_at is not None
                     assert refreshed.sandbox_expires_at > datetime.now(UTC)
             finally:
-                await mgr_api.end_run(game.id, handle.run_id)
+                await reg_api.end_run(game.id, handle.run_id)
 
             # 将沙盒过期时间调回过去，准备测试锁占用与到期销毁
             async with session_factory() as db:
@@ -367,27 +380,62 @@ def test_sandbox_lifecycle_extend_on_active_lock_skip_and_backup_kill() -> None:
     asyncio.run(scenario())
 
 
-def test_conversation_detail_reads_async_run_state() -> None:
-    conv = MagicMock(
-        id=uuid.uuid4(),
-        game_id=uuid.uuid4(),
-        title="测试会话",
-        ui_messages=[],
-        created_at=datetime.now(UTC),
-        updated_at=datetime.now(UTC),
-    )
-    db = MagicMock()
-    db.get = AsyncMock(return_value=conv)
+def test_conversation_service_reads_async_run_state() -> None:
+    game_id = uuid.uuid4()
+    run_registry = MagicMock()
+    run_registry.is_run_active = AsyncMock(return_value=True)
+    svc = ConversationService(MagicMock(), run_registry)
 
-    @asynccontextmanager
-    async def session_ctx() -> AsyncIterator[MagicMock]:
-        yield db
+    assert asyncio.run(svc.is_game_running(game_id)) is True
+    run_registry.is_run_active.assert_awaited_once_with(game_id)
 
-    conv.user_id = uuid.uuid4()
-    sandbox_mgr = MagicMock()
-    sandbox_mgr.is_run_active = AsyncMock(return_value=True)
-    svc = ConversationService(MagicMock(return_value=session_ctx()), MagicMock(), sandbox_mgr)
 
-    detail = asyncio.run(svc.get_conversation_detail(conv.id, conv.user_id))
-    assert detail.is_running is True
-    sandbox_mgr.is_run_active.assert_awaited_once_with(conv.game_id)
+def test_deploy_service_precheck_single_build_and_concurrent_lock() -> None:
+    async def scenario() -> None:
+        async with _isolated_db() as (engine, session_factory, created_user_ids):
+            game = await _create_test_game(session_factory, created_user_ids, sandbox_id="sbx-mock-1")
+            sbx_client, oss_client = _make_fake_clients()
+            sbx_client.read_file_bytes = AsyncMock(return_value=_make_sample_tar_gz())
+            locker = PgAdvisoryLocker(engine)
+            mgr = SandboxManager(sbx_client, oss_client, session_factory, locker)
+
+            deploy_gate = asyncio.Event()
+
+            async def fake_deploy_package(_gid: uuid.UUID, _zip_bytes: bytes) -> str:
+                await deploy_gate.wait()
+                return "https://demo.tcloudbase.app"
+
+            cloudbase = MagicMock()
+            cloudbase.deploy_package = AsyncMock(side_effect=fake_deploy_package)
+
+            svc = DeployService(mgr, sbx_client, oss_client, cloudbase, session_factory, locker)
+
+            # 1. precheck_build=True 时只唤醒一次、构建一次、打包读取一次，后台任务不再重复构建
+            dep = await svc.trigger_deploy(game.id, precheck_build=True)
+            assert dep.seq == 1
+            assert dep.status == DeploymentStatus.DEPLOYING
+
+            # 并发再次触发应返回 409 DeployBusyError，而不产生重复记录或主键冲突
+            with pytest.raises(DeployBusyError, match="版本 v1 正在部署中"):
+                await svc.trigger_deploy(game.id, precheck_build=False)
+
+            deploy_gate.set()
+            await asyncio.gather(*list(svc._tasks))
+
+            # start-dev(1) + npm run build(1) + tar pack(1) + rm -f(1) = 4 次 run_cmd，仅 1 次 build
+            build_calls = [
+                c for c in sbx_client.run_cmd.await_args_list if "npm run build" in c.args[1]
+            ]
+            assert len(build_calls) == 1
+            sbx_client.read_file_bytes.assert_awaited_once()
+            cloudbase.deploy_package.assert_awaited_once()
+
+            async with session_factory() as db:
+                deps = (
+                    await db.scalars(select(Deployment).where(Deployment.game_id == game.id))
+                ).all()
+                assert len(deps) == 1
+                assert deps[0].status == DeploymentStatus.DEPLOYED
+                assert deps[0].url == "https://demo.tcloudbase.app"
+
+    asyncio.run(scenario())

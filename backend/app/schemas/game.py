@@ -2,14 +2,22 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, StringConstraints
 
 from app.constants import GAME_NAME_MAX_LENGTH, GAME_NAME_MIN_LENGTH
 
 
 class GameCreate(BaseModel):
-    name: str = Field(min_length=GAME_NAME_MIN_LENGTH, max_length=GAME_NAME_MAX_LENGTH)
+    name: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=GAME_NAME_MIN_LENGTH,
+            max_length=GAME_NAME_MAX_LENGTH,
+        ),
+    ]
 
 
 class GameOut(BaseModel):

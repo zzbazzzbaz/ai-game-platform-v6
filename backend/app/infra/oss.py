@@ -2,16 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
 
 import oss2
 
 from app.config import settings
-from app.constants import (
-    OSS_DELETE_BATCH_SIZE,
-    OSS_PRESIGN_EXPIRES_SECONDS,
-    OSS_SNAPSHOT_TS_FORMAT,
-)
+from app.utils.time import utc_now
+
+OSS_SNAPSHOT_TS_FORMAT = "%Y%m%dT%H%M%SZ"
+OSS_PRESIGN_EXPIRES_SECONDS = 900
+OSS_DELETE_BATCH_SIZE = 1000
 
 
 class OssClient:
@@ -26,7 +25,7 @@ class OssClient:
         return f"{self._prefix}/games/{game_id}/"
 
     def workspace_snapshot_key(self, game_id: uuid.UUID) -> str:
-        ts = datetime.now(UTC).strftime(OSS_SNAPSHOT_TS_FORMAT)
+        ts = utc_now().strftime(OSS_SNAPSHOT_TS_FORMAT)
         return f"{self._prefix}/games/{game_id}/workspace/{ts}.tar.gz"
 
     def deployment_archive_key(self, game_id: uuid.UUID, seq: int) -> str:
