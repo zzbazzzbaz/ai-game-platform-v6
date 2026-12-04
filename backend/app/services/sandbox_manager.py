@@ -6,17 +6,20 @@ import logging
 import shlex
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import e2b
 from pydantic_ai import CancellationToken
 from pydantic_ai.workspaces import WorkspaceRef
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
 from app.constants import (
+    AGENT_RUN_HEARTBEAT_INTERVAL_SECONDS,
+    AGENT_RUN_LEASE_TTL_SECONDS,
     ENV_KEY_DATABASE_URL,
     SANDBOX_ARCHIVE_EXCLUDES,
     SANDBOX_BUILD_CHECK_TIMEOUT_SECONDS,
@@ -37,6 +40,7 @@ from app.constants import (
 )
 from app.exceptions import SandboxInfraError
 from app.infra.oss import OssClient
+from app.infra.pg_lock import PgAdvisoryLocker
 from app.infra.sandbox import SandboxClient
 from app.models.game import Game
 
@@ -59,6 +63,20 @@ class SandboxSessionInfo:
         return WorkspaceRef(provider=WORKSPACE_PROVIDER_E2B, id=self.sandbox_id)
 
 
+@dataclass(frozen=True)
+class AgentRunHandle:
+    game_id: uuid.UUID
+    run_id: uuid.UUID
+    cancel_token: CancellationToken
+
+
+@dataclass
+class _LocalRunEntry:
+    run_id: uuid.UUID
+    cancel_token: CancellationToken
+    heartbeat_task: asyncio.Task[None]
+
+
 class SandboxManager:
     """管理游戏沙盒 5 分钟存活、双路续签、到期先备份 OSS 再销毁、下次从 OSS 恢复。"""
 
@@ -67,47 +85,153 @@ class SandboxManager:
         sandbox_client: SandboxClient,
         oss_client: OssClient,
         session_factory: async_sessionmaker[AsyncSession],
+        pg_locker: PgAdvisoryLocker,
+        *,
+        run_lease_ttl_seconds: float = AGENT_RUN_LEASE_TTL_SECONDS,
+        run_heartbeat_interval_seconds: float = AGENT_RUN_HEARTBEAT_INTERVAL_SECONDS,
     ) -> None:
         self.sandbox_client = sandbox_client
         self.oss = oss_client
         self._sessions = session_factory
-        self._locks: dict[uuid.UUID, asyncio.Lock] = {}
-        self._active_runs: dict[uuid.UUID, CancellationToken] = {}
+        self._locker = pg_locker
+        self._run_lease_ttl_seconds = run_lease_ttl_seconds
+        self._run_heartbeat_interval_seconds = run_heartbeat_interval_seconds
+        self._local_runs: dict[uuid.UUID, _LocalRunEntry] = {}
         self._last_platform_renew: dict[str, float] = {}
 
-    def _lock_for(self, game_id: uuid.UUID) -> asyncio.Lock:
-        lock = self._locks.get(game_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._locks[game_id] = lock
-        return lock
+    # ---------- Agent 运行并发、租约续期与跨进程取消管理 ----------
 
-    # ---------- Agent 运行并发与取消管理 ----------
+    async def is_run_active(self, game_id: uuid.UUID) -> bool:
+        async with self._sessions() as db:
+            active_id = await db.scalar(
+                select(Game.id).where(
+                    Game.id == game_id,
+                    Game.agent_run_expires_at.is_not(None),
+                    Game.agent_run_expires_at > _now(),
+                )
+            )
+        return active_id is not None
 
-    def is_run_active(self, game_id: uuid.UUID) -> bool:
-        return game_id in self._active_runs
-
-    def try_begin_run(self, game_id: uuid.UUID) -> CancellationToken | None:
-        if game_id in self._active_runs:
+    async def try_begin_run(self, game_id: uuid.UUID) -> AgentRunHandle | None:
+        run_id = uuid.uuid4()
+        now = _now()
+        expires_at = now + timedelta(seconds=self._run_lease_ttl_seconds)
+        async with self._sessions() as db:
+            claimed_id = await db.scalar(
+                update(Game)
+                .where(
+                    Game.id == game_id,
+                    or_(
+                        Game.agent_run_expires_at.is_(None),
+                        Game.agent_run_expires_at <= now,
+                    ),
+                )
+                .values(
+                    agent_run_id=run_id,
+                    agent_run_expires_at=expires_at,
+                    agent_cancel_requested=False,
+                )
+                .returning(Game.id)
+            )
+            await db.commit()
+        if claimed_id is None:
             return None
+
+        stale_entry = self._local_runs.pop(game_id, None)
+        if stale_entry is not None:
+            stale_entry.cancel_token.cancel()
+            stale_entry.heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await stale_entry.heartbeat_task
+
         token = CancellationToken()
-        self._active_runs[game_id] = token
-        return token
+        heartbeat_task = asyncio.create_task(
+            self._heartbeat_run_lease(game_id, run_id, token)
+        )
+        self._local_runs[game_id] = _LocalRunEntry(
+            run_id=run_id,
+            cancel_token=token,
+            heartbeat_task=heartbeat_task,
+        )
+        return AgentRunHandle(game_id=game_id, run_id=run_id, cancel_token=token)
 
-    def end_run(self, game_id: uuid.UUID) -> None:
-        self._active_runs.pop(game_id, None)
+    async def _heartbeat_run_lease(
+        self,
+        game_id: uuid.UUID,
+        run_id: uuid.UUID,
+        cancel_token: CancellationToken,
+    ) -> None:
+        while True:
+            await asyncio.sleep(self._run_heartbeat_interval_seconds)
+            try:
+                expires_at = _now() + timedelta(seconds=self._run_lease_ttl_seconds)
+                async with self._sessions() as db:
+                    cancel_requested = await db.scalar(
+                        update(Game)
+                        .where(Game.id == game_id, Game.agent_run_id == run_id)
+                        .values(agent_run_expires_at=expires_at)
+                        .returning(Game.agent_cancel_requested)
+                    )
+                    await db.commit()
+                if cancel_requested is None:
+                    return
+                if cancel_requested:
+                    cancel_token.cancel()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning(
+                    "刷新 Agent 运行租约异常 game=%s run=%s", game_id, run_id, exc_info=True
+                )
 
-    def cancel_run(self, game_id: uuid.UUID) -> bool:
-        token = self._active_runs.get(game_id)
-        if token is None:
+    async def end_run(self, game_id: uuid.UUID, run_id: uuid.UUID | None = None) -> None:
+        entry = self._local_runs.get(game_id)
+        effective_run_id = run_id
+        if entry is not None and (run_id is None or entry.run_id == run_id):
+            self._local_runs.pop(game_id, None)
+            if effective_run_id is None:
+                effective_run_id = entry.run_id
+            entry.heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await entry.heartbeat_task
+
+        stmt = update(Game).where(Game.id == game_id)
+        if effective_run_id is not None:
+            stmt = stmt.where(Game.agent_run_id == effective_run_id)
+        stmt = stmt.values(
+            agent_run_id=None,
+            agent_run_expires_at=None,
+            agent_cancel_requested=False,
+        )
+        async with self._sessions() as db:
+            await db.execute(stmt)
+            await db.commit()
+
+    async def cancel_run(self, game_id: uuid.UUID) -> bool:
+        async with self._sessions() as db:
+            active_run_id = await db.scalar(
+                update(Game)
+                .where(
+                    Game.id == game_id,
+                    Game.agent_run_expires_at.is_not(None),
+                    Game.agent_run_expires_at > _now(),
+                )
+                .values(agent_cancel_requested=True)
+                .returning(Game.agent_run_id)
+            )
+            await db.commit()
+        if active_run_id is None:
             return False
-        token.cancel()
+
+        entry = self._local_runs.get(game_id)
+        if entry is not None and entry.run_id == active_run_id:
+            entry.cancel_token.cancel()
         return True
 
     # ---------- 沙盒唤醒 / 恢复 / 启动预览服务 ----------
 
     async def ensure(self, game_id: uuid.UUID) -> SandboxSessionInfo:
-        async with self._lock_for(game_id):
+        async with self._locker.game_lock(game_id):
             async with self._sessions() as db:
                 game = await db.get(Game, game_id)
                 if game is None:
@@ -217,7 +341,7 @@ class SandboxManager:
 
     async def backup_workspace(self, game_id: uuid.UUID) -> str | None:
         """将当前运行中的沙盒工作区打包备份到北京 OSS（对话完成与到期销毁前均调用）。"""
-        async with self._lock_for(game_id):
+        async with self._locker.game_lock(game_id):
             async with self._sessions() as db:
                 game = await db.get(Game, game_id)
                 if game is None or not game.sandbox_id:
@@ -253,39 +377,42 @@ class SandboxManager:
 
     async def expire_and_kill(self, game_id: uuid.UUID) -> bool:
         """5 分钟存活期满：先备份工作区到北京 OSS，再直接 kill 沙盒。"""
-        if self.is_run_active(game_id):
-            # Agent 正在执行任务中，自动顺延
-            await self.renew(game_id)
-            return False
+        async with self._locker.try_game_lock(game_id) as acquired:
+            if not acquired:
+                return False
 
-        lock = self._lock_for(game_id)
-        if lock.locked():
-            return False
-
-        async with lock:
+            now = _now()
+            should_renew = False
             async with self._sessions() as db:
                 game = await db.get(Game, game_id)
                 if game is None or not game.sandbox_id:
                     return False
-                if game.sandbox_expires_at and game.sandbox_expires_at > _now():
+                if game.agent_run_expires_at is not None and game.agent_run_expires_at > now:
+                    should_renew = True
+                elif game.sandbox_expires_at and game.sandbox_expires_at > now:
                     return False
+                else:
+                    sandbox_id = game.sandbox_id
+                    try:
+                        sandbox = await self.sandbox_client.connect(sandbox_id)
+                        key = await self._upload_workspace_tar(game.id, sandbox)
+                        game.snapshot_key = key
+                        logger.info("沙盒到期前已备份工作区至 OSS game=%s key=%s", game.id, key)
+                    except Exception as err:
+                        logger.warning("沙盒 %s 到期备份失败（可能已被底层回收）: %s", sandbox_id, err)
 
-                sandbox_id = game.sandbox_id
-                try:
-                    sandbox = await self.sandbox_client.connect(sandbox_id)
-                    key = await self._upload_workspace_tar(game.id, sandbox)
-                    game.snapshot_key = key
-                    logger.info("沙盒到期前已备份工作区至 OSS game=%s key=%s", game.id, key)
-                except Exception as err:
-                    logger.warning("沙盒 %s 到期备份失败（可能已被底层回收）: %s", sandbox_id, err)
+                    await self.sandbox_client.kill(sandbox_id)
+                    self._last_platform_renew.pop(sandbox_id, None)
+                    game.sandbox_id = None
+                    game.sandbox_expires_at = None
+                    await db.commit()
+                    logger.info("已销毁到期沙盒 game=%s sandbox=%s", game.id, sandbox_id)
+                    return True
 
-                await self.sandbox_client.kill(sandbox_id)
-                self._last_platform_renew.pop(sandbox_id, None)
-                game.sandbox_id = None
-                game.sandbox_expires_at = None
-                await db.commit()
-                logger.info("已销毁到期沙盒 game=%s sandbox=%s", game.id, sandbox_id)
-                return True
+            if should_renew:
+                # Agent 正在执行任务中，自动顺延
+                await self.renew(game_id)
+            return False
 
     async def sweep_expired_once(self) -> int:
         async with self._sessions() as db:
@@ -307,19 +434,6 @@ class SandboxManager:
             except Exception:
                 logger.exception("回收过期沙盒异常 game=%s", gid)
         return killed
-
-    async def sweep_loop(self, stop_event: asyncio.Event) -> None:
-        while not stop_event.is_set():
-            try:
-                await self.sweep_expired_once()
-            except Exception:
-                logger.exception("沙盒到期巡检循环异常")
-            try:
-                await asyncio.wait_for(
-                    stop_event.wait(), timeout=settings.sandbox_sweep_interval_seconds
-                )
-            except TimeoutError:
-                pass
 
     # ---------- 构建校验、打包导出发布用源码 & 删除清理 ----------
 
@@ -361,7 +475,7 @@ class SandboxManager:
         return base64.b64decode(b64_out.strip())
 
     async def cleanup_game(self, game_id: uuid.UUID, sandbox_id: str | None) -> None:
-        async with self._lock_for(game_id):
+        async with self._locker.game_lock(game_id):
             if sandbox_id:
                 await self.sandbox_client.kill(sandbox_id)
                 self._last_platform_renew.pop(sandbox_id, None)

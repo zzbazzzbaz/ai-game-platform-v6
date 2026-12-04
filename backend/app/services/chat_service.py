@@ -107,8 +107,8 @@ class ChatService:
         game_id = conv.game_id
         history = ModelMessagesTypeAdapter.validate_python(conv.messages or [])
 
-        cancel_token = self._sandbox_manager.try_begin_run(game_id)
-        if cancel_token is None:
+        run_handle = await self._sandbox_manager.try_begin_run(game_id)
+        if run_handle is None:
             raise ConflictError("当前游戏正在执行上一轮对话，请稍候")
 
         try:
@@ -120,7 +120,7 @@ class ChatService:
                 )
             sbx_info = await self._sandbox_manager.ensure(game_id)
         except BaseException:
-            self._sandbox_manager.end_run(game_id)
+            await self._sandbox_manager.end_run(game_id, run_handle.run_id)
             raise
 
         async def _persist_step(step_messages: list[ModelMessage]) -> None:
@@ -171,7 +171,7 @@ class ChatService:
                         conversation_id=str(conversation_id),
                         deps=deps,
                         workspace=sbx_info.workspace_ref,
-                        cancellation_token=cancel_token,
+                        cancellation_token=run_handle.cancel_token,
                         on_complete=_on_complete_traced,
                         on_cancel=_on_cancel,
                     )
@@ -181,7 +181,7 @@ class ChatService:
             except Exception:
                 logger.exception("Agent 后台流执行异常 conv=%s", conversation_id)
             finally:
-                self._sandbox_manager.end_run(game_id)
+                await self._sandbox_manager.end_run(game_id, run_handle.run_id)
                 await queue.put(_STREAM_END)
 
         producer_task = asyncio.create_task(_producer())
@@ -203,4 +203,4 @@ class ChatService:
 
     async def cancel_chat(self, conversation_id: uuid.UUID, user_id: uuid.UUID) -> bool:
         conv = await self._conversation_service.get_owned_conversation(conversation_id, user_id)
-        return self._sandbox_manager.cancel_run(conv.game_id)
+        return await self._sandbox_manager.cancel_run(conv.game_id)

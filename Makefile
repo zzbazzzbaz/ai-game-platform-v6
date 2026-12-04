@@ -3,6 +3,9 @@
 db-migrate:
 	cd backend && uv run alembic upgrade head
 
+db-revision:
+	cd backend && uv run alembic revision --autogenerate -m "$(m)"
+
 db-up:
 	docker compose up -d
 

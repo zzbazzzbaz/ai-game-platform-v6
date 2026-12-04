@@ -18,6 +18,7 @@ dependencies = [
     "tencentcloud-sdk-python-tcb>=3.0.1000",
     "tencentcloud-sdk-python-tcbr>=3.0.1000",
     "alembic>=1.20.1",
+    "apscheduler>=3.11,<4",
     "langfuse>=5.3.0",
 ]
 

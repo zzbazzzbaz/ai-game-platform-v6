@@ -93,7 +93,7 @@ class ConversationService:
             game_id=conv.game_id,
             title=conv.title,
             messages=conv.ui_messages or [],
-            is_running=self._sandbox_manager.is_run_active(conv.game_id),
+            is_running=await self._sandbox_manager.is_run_active(conv.game_id),
             created_at=conv.created_at,
             updated_at=conv.updated_at,
         )

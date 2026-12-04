@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -9,10 +8,11 @@ from fastapi import FastAPI
 
 from app.agent.runtime import GameAgentRuntime
 from app.infra.cloudbase import CloudBaseClient
-from app.infra.database import async_session_factory, close_db
+from app.infra.database import async_session_factory, close_db, engine
 from app.infra.game_pg import GamePgClient
 from app.infra.observability import init_observability, shutdown_observability
 from app.infra.oss import OssClient
+from app.infra.pg_lock import PgAdvisoryLocker
 from app.infra.sandbox import SandboxClient
 from app.services.auth_service import AuthService
 from app.services.chat_service import ChatService
@@ -22,6 +22,7 @@ from app.services.game_db_service import GameDbService
 from app.services.game_service import GameService
 from app.services.sandbox_manager import SandboxManager
 from app.services.sandbox_proxy_service import SandboxProxyService
+from app.services.sandbox_scheduler import SandboxScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -36,9 +37,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     agent_runtime = GameAgentRuntime(sandbox_client.e2b)
 
+    pg_locker = PgAdvisoryLocker(engine)
     auth_service = AuthService(async_session_factory)
     sandbox_proxy_service = SandboxProxyService()
-    sandbox_manager = SandboxManager(sandbox_client, oss_client, async_session_factory)
+    sandbox_manager = SandboxManager(
+        sandbox_client, oss_client, async_session_factory, pg_locker
+    )
+    sandbox_scheduler = SandboxScheduler(sandbox_manager, pg_locker)
     game_db_service = GameDbService(game_pg_client, sandbox_manager, async_session_factory)
     game_service = GameService(async_session_factory, sandbox_manager, game_db_service)
     deploy_service = DeployService(
@@ -61,6 +66,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.auth_service = auth_service
     app.state.sandbox_proxy_service = sandbox_proxy_service
     app.state.sandbox_manager = sandbox_manager
+    app.state.sandbox_scheduler = sandbox_scheduler
     app.state.game_db_service = game_db_service
     app.state.game_service = game_service
     app.state.deploy_service = deploy_service
@@ -68,18 +74,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.chat_service = chat_service
     app.state.agent_runtime = agent_runtime
 
-    stop_event = asyncio.Event()
-    sweep_task = asyncio.create_task(sandbox_manager.sweep_loop(stop_event))
-    logger.info("AI 游戏平台 V6 后端启动完成，5 分钟沙盒到期巡检已开启")
+    sandbox_scheduler.start()
+    logger.info("AI 游戏平台 V6 后端启动完成，APScheduler + PG 咨询锁沙盒巡检已开启")
 
     try:
         yield
     finally:
-        stop_event.set()
-        sweep_task.cancel()
-        try:
-            await sweep_task
-        except asyncio.CancelledError:
-            pass
+        await sandbox_scheduler.shutdown()
         shutdown_observability()
         await close_db()
