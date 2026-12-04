@@ -57,7 +57,7 @@ def _upload_assets(prefix: str, files: dict[str, Path]) -> dict[str, str]:
     return urls
 
 
-def _aliyun_fcsandbox(*args: str) -> dict[str, Any]:
+def _aliyun_fcsandbox(*args: str, attempts: int = 4) -> dict[str, Any]:
     cmd = ["aliyun", "fcsandbox", *args, "--region", REGION, "--version", "2026-05-09", "--force"]
     if os.environ.get("ALIYUN_ACCESS_KEY_ID") and os.environ.get("ALIYUN_ACCESS_KEY_SECRET"):
         cmd.extend([
@@ -65,10 +65,16 @@ def _aliyun_fcsandbox(*args: str) -> dict[str, Any]:
             "--access-key-id", os.environ["ALIYUN_ACCESS_KEY_ID"],
             "--access-key-secret", os.environ["ALIYUN_ACCESS_KEY_SECRET"],
         ])
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        raise SystemExit(f"aliyun fcsandbox 失败: {res.stdout}\n{res.stderr}")
-    return json.loads(res.stdout)
+    last_err = ""
+    for attempt in range(1, attempts + 1):
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode == 0:
+            return json.loads(res.stdout)
+        last_err = f"{res.stdout}\n{res.stderr}".strip()
+        if attempt < attempts:
+            print(f"[template] aliyun fcsandbox 第 {attempt} 次失败，3s 后重试: {last_err}", flush=True)
+            time.sleep(3)
+    raise RuntimeError(f"aliyun fcsandbox 失败: {last_err}")
 
 
 def _build_steps(urls: dict[str, str]) -> list[dict[str, Any]]:
@@ -147,7 +153,14 @@ def main() -> None:
 
         deadline = time.time() + 1200
         while time.time() < deadline:
-            got = _aliyun_fcsandbox("GetTemplate", "--teamID", TEAM_ID, "--templateID", template_id)
+            try:
+                got = _aliyun_fcsandbox(
+                    "GetTemplate", "--teamID", TEAM_ID, "--templateID", template_id
+                )
+            except Exception as err:
+                print(f"[template] 轮询 GetTemplate 临时异常，稍后重试: {err}", flush=True)
+                time.sleep(5)
+                continue
             status = got.get("status", {})
             state = status.get("state")
             print(f"[template] {datetime.now(UTC).strftime('%H:%M:%S')} state={state}", flush=True)
