@@ -62,9 +62,9 @@ class Settings(BaseSettings):
     tcb_region: str
 
     # Observability (Langfuse)
-    langfuse_public_key: str
-    langfuse_secret_key: str
-    langfuse_base_url: str
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_base_url: str = "https://jp.cloud.langfuse.com"
 
 
 settings = Settings()  # type: ignore[call-arg]
