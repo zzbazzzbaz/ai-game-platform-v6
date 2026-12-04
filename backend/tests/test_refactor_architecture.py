@@ -621,3 +621,30 @@ def test_input_schemas_strip_whitespace_and_reject_blank() -> None:
     assert conv.title == "第一轮"
     with pytest.raises(ValidationError):
         ConversationCreate(title="   ")
+
+
+def test_repair_dangling_tool_calls_prevents_approval_requested_state() -> None:
+    from pydantic_ai.messages import (
+        ModelRequest,
+        ModelResponse,
+        ToolCallPart,
+        ToolReturnPart,
+        UserPromptPart,
+    )
+    from pydantic_ai.ui.vercel_ai import VercelAIAdapter
+
+    raw_msgs = [
+        ModelRequest(parts=[UserPromptPart(content="hi")]),
+        ModelResponse(parts=[ToolCallPart(tool_name="shell", args={"command": "ls"}, tool_call_id="c1")]),
+    ]
+    repaired = ConversationService.repair_dangling_tool_calls(raw_msgs)
+    assert len(repaired) == 3
+    last_req = repaired[-1]
+    assert isinstance(last_req, ModelRequest)
+    assert isinstance(last_req.parts[0], ToolReturnPart)
+    assert last_req.parts[0].outcome == "interrupted"
+
+    dumped = VercelAIAdapter.dump_messages(repaired, sdk_version=VERCEL_AI_SDK_VERSION)
+    ui_json = [m.model_dump(mode="json", by_alias=True, exclude_none=True) for m in dumped]
+    tool_part = ui_json[1]["parts"][0]
+    assert tool_part["state"] == "output-available"

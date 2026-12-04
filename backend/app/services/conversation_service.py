@@ -1,8 +1,16 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -40,6 +48,53 @@ class ConversationService:
         if conv is None or conv.user_id != user_id:
             raise NotFoundError("会话不存在")
         return conv
+
+    @staticmethod
+    def repair_dangling_tool_calls(messages: list[ModelMessage]) -> list[ModelMessage]:
+        """补齐被中断轮次中未闭合的 ToolCallPart，避免下游 LLM 校验或 UI 误判为审批等待。"""
+        returned_ids = {
+            part.tool_call_id
+            for msg in messages
+            if isinstance(msg, ModelRequest)
+            for part in msg.parts
+            if isinstance(part, ToolReturnPart)
+        }
+        repaired: list[ModelMessage] = []
+        i = 0
+        while i < len(messages):
+            msg = messages[i]
+            repaired.append(msg)
+            if isinstance(msg, ModelResponse):
+                missing = [
+                    part
+                    for part in msg.parts
+                    if isinstance(part, ToolCallPart) and part.tool_call_id not in returned_ids
+                ]
+                if missing:
+                    synthetic = [
+                        ToolReturnPart(
+                            tool_name=tc.tool_name,
+                            content="工具执行已中断",
+                            tool_call_id=tc.tool_call_id,
+                            tool_kind=tc.tool_kind,
+                            outcome="interrupted",
+                        )
+                        for tc in missing
+                    ]
+                    for tc in missing:
+                        returned_ids.add(tc.tool_call_id)
+                    if i + 1 < len(messages) and isinstance(messages[i + 1], ModelRequest):
+                        next_req = messages[i + 1]
+                        repaired.append(replace(next_req, parts=[*synthetic, *next_req.parts]))
+                        i += 1
+                    else:
+                        repaired.append(ModelRequest(parts=synthetic))
+            i += 1
+        return repaired
+
+    def load_history(self, conv: Conversation) -> list[ModelMessage]:
+        raw = ModelMessagesTypeAdapter.validate_python(conv.messages or [])
+        return self.repair_dangling_tool_calls(raw)
 
     async def get_owned_conversation(
         self, conversation_id: uuid.UUID, user_id: uuid.UUID
@@ -118,8 +173,9 @@ class ConversationService:
         game_id: uuid.UUID,
         all_messages: list[ModelMessage],
     ) -> None:
-        raw_msgs = ModelMessagesTypeAdapter.dump_python(all_messages, mode="json")
-        ui_objs = VercelAIAdapter.dump_messages(all_messages, sdk_version=VERCEL_AI_SDK_VERSION)
+        repaired = self.repair_dangling_tool_calls(all_messages)
+        raw_msgs = ModelMessagesTypeAdapter.dump_python(repaired, mode="json")
+        ui_objs = VercelAIAdapter.dump_messages(repaired, sdk_version=VERCEL_AI_SDK_VERSION)
         ui_msgs = [m.model_dump(mode="json", by_alias=True, exclude_none=True) for m in ui_objs]
 
         async with self._sessions() as db:

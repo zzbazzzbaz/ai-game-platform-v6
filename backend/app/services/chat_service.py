@@ -12,16 +12,16 @@ from pydantic import ValidationError
 from pydantic_ai import AgentRunResult
 from pydantic_ai.exceptions import RunCancelled, UserError
 from pydantic_ai.messages import (
-    ModelMessagesTypeAdapter,
     ModelRequest,
     UserPromptPart,
 )
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
+from pydantic_ai.usage import UsageLimits
 from starlette.responses import Response
 
 from app.agent.context import AgentDeps
 from app.agent.runtime import GameAgentRuntime
-from app.constants import VERCEL_AI_SDK_VERSION
+from app.constants import AGENT_REQUEST_LIMIT, VERCEL_AI_SDK_VERSION
 from app.exceptions import BadRequestError, ConflictError, UnprocessableError
 from app.infra.observability import trace_agent_turn
 from app.services.agent_run_registry import AgentRunRegistry
@@ -119,7 +119,7 @@ class ChatService:
         adapter = self._build_adapter(raw_body, accept)
 
         game_id = conv.game_id
-        history = ModelMessagesTypeAdapter.validate_python(conv.messages or [])
+        history = self._conversation_service.load_history(conv)
 
         run_handle = await self._run_registry.try_begin_run(game_id)
         if run_handle is None:
@@ -167,6 +167,7 @@ class ChatService:
                         conversation_id=str(conversation_id),
                         deps=deps,
                         workspace=sbx_info.workspace_ref,
+                        usage_limits=UsageLimits(request_limit=AGENT_REQUEST_LIMIT),
                         cancellation_token=run_handle.cancel_token,
                         on_complete=_on_complete,
                         on_cancel=_on_cancel,

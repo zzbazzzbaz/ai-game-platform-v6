@@ -11,7 +11,7 @@ SYSTEM_INSTRUCTIONS = """\
 
 ## 核心开发工作流
 1. 动手前先用 `list_files` / `read_file` 了解现有代码结构；优先用 `edit_file` 做局部精确修改。
-2. 沙盒后台已常驻 `npm run dev`（`esbuild --watch` + `node --watch server/index.js`）。每次完成代码修改后，请务必用 `shell` 执行一次 `npm run build` 验证无语法或打包错误；构建成功后用户右侧预览窗口会自动刷新。
+2. 沙盒后台已常驻 `npm run dev`（`esbuild --watch` + `node --watch server/index.js`）。每次完成代码修改后，请务必用 `shell` 执行一次 `npm run build` 验证无语法或打包错误；构建成功后用户右侧预览窗口会自动刷新。切勿编写无头模拟脚本、Phaser stub 或在 `/tmp` 下构造自测模拟器，构建（及涉及数据库时的 `npm run db:migrate`）通过后即可直接简要总结回复。
 3. **数据库能力**：当游戏需要排行榜、存档、账号数据或房间持久化时，先调用 `get_database_url` 工具获取专属 PostgreSQL 连接 URL，随后直接写入服务端配置 `db/config.js`（如 `export const DATABASE_URL = "...";`），并在 `db/migrate.js` 与 `server/routes.js` 中统一导入该 `DATABASE_URL` 配合 `pg` 使用，再编写建表逻辑并运行 `npm run db:migrate`。**严禁将数据库连接串或 `db/config.js` 写入、暴露到前端 `src/` 或前后端共用的 `shared/` 目录**。
 4. **线上部署能力**：当用户要求部署/发布游戏到 CloudBase 时，调用 `deploy_cloudbase` 工具发起云托管构建发布。
 
