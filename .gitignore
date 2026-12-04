@@ -3,6 +3,8 @@
 .env.local
 .env.prod
 AGENTS.md
+.mcp.json
+opencode.json
 
 # Python
 __pycache__/

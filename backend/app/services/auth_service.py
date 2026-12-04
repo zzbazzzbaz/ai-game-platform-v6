@@ -9,70 +9,83 @@ import uuid
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
+from app.exceptions import BadRequestError, UnauthorizedError
 from app.models.user import User
 
-_hasher = PasswordHasher()
 
+class AuthService:
+    """用户注册、登录认证与签名 Session Token 管理服务。"""
 
-class AuthError(ValueError):
-    """认证或注册校验失败。"""
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._sessions = session_factory
+        self._hasher = PasswordHasher()
 
+    def hash_password(self, password: str) -> str:
+        return self._hasher.hash(password)
 
-def hash_password(password: str) -> str:
-    return _hasher.hash(password)
+    def verify_password(self, password: str, password_hash: str) -> bool:
+        try:
+            return self._hasher.verify(password_hash, password)
+        except VerifyMismatchError:
+            return False
 
-
-def verify_password(password: str, password_hash: str) -> bool:
-    try:
-        return _hasher.verify(password_hash, password)
-    except VerifyMismatchError:
-        return False
-
-
-def create_session_token(user_id: uuid.UUID) -> str:
-    exp = int(time.time()) + settings.session_ttl_seconds
-    payload = f"{user_id}.{exp}".encode()
-    sig = hmac.new(settings.session_secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
-    raw = f"{user_id}.{exp}.{sig}".encode()
-    return base64.urlsafe_b64encode(raw).decode("utf-8")
-
-
-def verify_session_token(token: str) -> uuid.UUID | None:
-    try:
-        decoded = base64.urlsafe_b64decode(token.encode("utf-8")).decode("utf-8")
-        uid_str, exp_str, sig = decoded.split(".")
-        if int(exp_str) < int(time.time()):
-            return None
-        expected = hmac.new(
-            settings.session_secret.encode("utf-8"),
-            f"{uid_str}.{exp_str}".encode(),
-            hashlib.sha256,
+    def create_session_token(self, user_id: uuid.UUID) -> str:
+        exp = int(time.time()) + settings.session_ttl_seconds
+        payload = f"{user_id}.{exp}".encode()
+        sig = hmac.new(
+            settings.session_secret.encode("utf-8"), payload, hashlib.sha256
         ).hexdigest()
-        if not hmac.compare_digest(sig, expected):
+        raw = f"{user_id}.{exp}.{sig}".encode()
+        return base64.urlsafe_b64encode(raw).decode("utf-8")
+
+    def verify_session_token(self, token: str) -> uuid.UUID | None:
+        try:
+            decoded = base64.urlsafe_b64decode(token.encode("utf-8")).decode("utf-8")
+            uid_str, exp_str, sig = decoded.split(".")
+            if int(exp_str) < int(time.time()):
+                return None
+            expected = hmac.new(
+                settings.session_secret.encode("utf-8"),
+                f"{uid_str}.{exp_str}".encode(),
+                hashlib.sha256,
+            ).hexdigest()
+            if not hmac.compare_digest(sig, expected):
+                return None
+            return uuid.UUID(uid_str)
+        except Exception:
             return None
-        return uuid.UUID(uid_str)
-    except Exception:
-        return None
 
+    async def register(self, username: str, password: str) -> tuple[User, str]:
+        clean = username.strip()
+        async with self._sessions() as db:
+            existing = await db.scalar(select(User).where(User.username == clean))
+            if existing is not None:
+                raise BadRequestError("该用户名已被注册")
+            user = User(username=clean, password_hash=self.hash_password(password))
+            db.add(user)
+            await db.commit()
+            await db.refresh(user)
+        return user, self.create_session_token(user.id)
 
-async def register_user(session: AsyncSession, username: str, password: str) -> User:
-    clean = username.strip()
-    existing = await session.scalar(select(User).where(User.username == clean))
-    if existing is not None:
-        raise AuthError("该用户名已被注册")
-    user = User(username=clean, password_hash=hash_password(password))
-    session.add(user)
-    await session.commit()
-    await session.refresh(user)
-    return user
+    async def login(self, username: str, password: str) -> tuple[User, str]:
+        clean = username.strip()
+        async with self._sessions() as db:
+            user = await db.scalar(select(User).where(User.username == clean))
+        if user is None or not self.verify_password(password, user.password_hash):
+            raise UnauthorizedError("用户名或密码错误")
+        return user, self.create_session_token(user.id)
 
-
-async def authenticate_user(session: AsyncSession, username: str, password: str) -> User:
-    clean = username.strip()
-    user = await session.scalar(select(User).where(User.username == clean))
-    if user is None or not verify_password(password, user.password_hash):
-        raise AuthError("用户名或密码错误")
-    return user
+    async def get_authenticated_user(self, token: str | None) -> User:
+        if not token:
+            raise UnauthorizedError("未登录或会话已过期")
+        user_id = self.verify_session_token(token)
+        if user_id is None:
+            raise UnauthorizedError("未登录或会话已过期")
+        async with self._sessions() as db:
+            user = await db.get(User, user_id)
+        if user is None:
+            raise UnauthorizedError("用户不存在")
+        return user

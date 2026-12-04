@@ -6,14 +6,14 @@ import uuid
 import e2b
 
 from app.config import settings
+from app.constants import (
+    APP_TAG,
+    SANDBOX_CMD_DEFAULT_TIMEOUT_SECONDS,
+    SANDBOX_CMD_ERR_TAIL_CHARS,
+)
+from app.exceptions import SandboxInfraError
 
 logger = logging.getLogger(__name__)
-
-APP_TAG = "ai-game-platform-v6"
-
-
-class SandboxInfraError(RuntimeError):
-    """底层沙盒连接或命令执行异常。"""
 
 
 class SandboxClient:
@@ -53,7 +53,11 @@ class SandboxClient:
             logger.warning("销毁沙盒 %s 时出现非致命异常: %s", sandbox_id, err)
 
     async def run_cmd(
-        self, sandbox: e2b.AsyncSandbox, command: str, *, timeout: float = 120.0
+        self,
+        sandbox: e2b.AsyncSandbox,
+        command: str,
+        *,
+        timeout: float = SANDBOX_CMD_DEFAULT_TIMEOUT_SECONDS,
     ) -> str:
         try:
             res = await sandbox.commands.run(command, timeout=timeout)
@@ -61,7 +65,9 @@ class SandboxClient:
             raise SandboxInfraError(f"沙盒执行命令异常: {err}") from err
         out = f"{res.stdout or ''}{res.stderr or ''}"
         if res.exit_code != 0:
-            raise SandboxInfraError(f"沙盒命令退出码 {res.exit_code}: {out[-1500:]}")
+            raise SandboxInfraError(
+                f"沙盒命令退出码 {res.exit_code}: {out[-SANDBOX_CMD_ERR_TAIL_CHARS:]}"
+            )
         return out
 
     def preview_url(self, sandbox: e2b.AsyncSandbox) -> str:

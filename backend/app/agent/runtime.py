@@ -14,6 +14,7 @@ from app.agent.prompts import SYSTEM_INSTRUCTIONS
 from app.agent.tools.deploy_cloudbase import deploy_cloudbase
 from app.agent.tools.get_database_url import get_database_url
 from app.config import settings
+from app.constants import DOCKER_SKILLS_DIR, SUPPORTED_LLM_PROVIDER
 
 
 class ConfiguredDeepSeekProvider(DeepSeekProvider):
@@ -24,15 +25,15 @@ class ConfiguredDeepSeekProvider(DeepSeekProvider):
 
 def build_model() -> Model:
     def _provider_factory(name: str) -> ConfiguredDeepSeekProvider:
-        if name != "deepseek":
-            raise ValueError(f"仅支持 deepseek provider，当前配置: {name}")
+        if name != SUPPORTED_LLM_PROVIDER:
+            raise ValueError(f"仅支持 {SUPPORTED_LLM_PROVIDER} provider，当前配置: {name}")
         return ConfiguredDeepSeekProvider(api_key=settings.deepseek_api_key)
 
     return infer_model(settings.model, provider_factory=_provider_factory)
 
 
 def _resolve_skills_dir() -> Path:
-    docker_path = Path("/app/skills")
+    docker_path = Path(DOCKER_SKILLS_DIR)
     if docker_path.is_dir():
         return docker_path
     return Path(__file__).resolve().parents[3] / "sandbox" / "assets" / "skills"

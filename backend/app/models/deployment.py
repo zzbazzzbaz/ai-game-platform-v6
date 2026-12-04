@@ -6,6 +6,7 @@ from datetime import datetime
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.constants import DEPLOYMENT_STATUS_MAX_LENGTH, DeploymentStatus
 from app.models.base import Base
 
 
@@ -18,7 +19,9 @@ class Deployment(Base):
         Uuid, ForeignKey("games.id", ondelete="CASCADE"), index=True, nullable=False
     )
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="deploying")
+    status: Mapped[str] = mapped_column(
+        String(DEPLOYMENT_STATUS_MAX_LENGTH), nullable=False, default=DeploymentStatus.DEPLOYING
+    )
     url: Mapped[str | None] = mapped_column(Text, nullable=True)
     archive_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

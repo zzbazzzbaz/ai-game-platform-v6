@@ -64,5 +64,10 @@ class Settings(BaseSettings):
     tcb_env_id: str
     tcb_region: str
 
+    # Observability (Langfuse)
+    langfuse_public_key: str
+    langfuse_secret_key: str
+    langfuse_base_url: str
+
 
 settings = Settings()  # type: ignore[call-arg]

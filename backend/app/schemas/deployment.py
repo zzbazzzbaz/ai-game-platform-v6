@@ -5,12 +5,14 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
+from app.constants import DeploymentStatus
+
 
 class DeploymentOut(BaseModel):
     id: uuid.UUID
     game_id: uuid.UUID
     seq: int
-    status: str
+    status: DeploymentStatus | str
     url: str | None
     error_message: str | None
     created_at: datetime

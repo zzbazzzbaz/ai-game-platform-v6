@@ -6,9 +6,19 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.constants import (
+    CONVERSATION_TITLE_MAX_LENGTH,
+    CONVERSATION_TITLE_MIN_LENGTH,
+    NEW_CONVERSATION_TITLE,
+)
+
 
 class ConversationCreate(BaseModel):
-    title: str = Field(default="新会话", min_length=1, max_length=100)
+    title: str = Field(
+        default=NEW_CONVERSATION_TITLE,
+        min_length=CONVERSATION_TITLE_MIN_LENGTH,
+        max_length=CONVERSATION_TITLE_MAX_LENGTH,
+    )
 
 
 class ConversationSummaryOut(BaseModel):

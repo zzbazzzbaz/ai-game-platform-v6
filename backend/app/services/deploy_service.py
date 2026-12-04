@@ -8,14 +8,22 @@ import uuid
 import zipfile
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.constants import (
+    DEPLOYMENT_ERROR_MAX_LENGTH,
+    INTERRUPTED_DEPLOYMENT_ERROR,
+    DeploymentStatus,
+)
+from app.exceptions import DeployBusyError
 from app.infra.cloudbase import CloudBaseClient
 from app.infra.oss import OssClient
 from app.models.deployment import Deployment
 from app.models.game import Game
+from app.schemas.deployment import DeploymentOut
 from app.services.game_db_service import GameDbService
+from app.services.game_service import GameService
 from app.services.sandbox_manager import SandboxManager
 
 logger = logging.getLogger(__name__)
@@ -39,10 +47,6 @@ def _tar_gz_to_zip(tar_gz_bytes: bytes) -> bytes:
     return zip_buf.getvalue()
 
 
-class DeployBusyError(RuntimeError):
-    """该游戏当前已有正在进行的部署任务。"""
-
-
 class DeployService:
     """编排游戏编译校验、OSS 发布包归档、CloudBase 容器部署与历史状态记录。"""
 
@@ -53,13 +57,29 @@ class DeployService:
         oss_client: OssClient,
         cloudbase_client: CloudBaseClient,
         session_factory: async_sessionmaker[AsyncSession],
+        game_service: GameService,
     ) -> None:
         self._sandbox_manager = sandbox_manager
         self._game_db = game_db_service
         self._oss = oss_client
         self._cloudbase = cloudbase_client
         self._sessions = session_factory
+        self._game_service = game_service
         self._tasks: set[asyncio.Task[None]] = set()
+
+    async def fail_interrupted_deployments(self) -> None:
+        """启动恢复：将服务重启前中断的部署记录标记为失败。"""
+        async with self._sessions() as db:
+            await db.execute(
+                update(Deployment)
+                .where(Deployment.status == DeploymentStatus.DEPLOYING)
+                .values(
+                    status=DeploymentStatus.FAILED,
+                    error_message=INTERRUPTED_DEPLOYMENT_ERROR,
+                    finished_at=datetime.now(UTC),
+                )
+            )
+            await db.commit()
 
     async def list_deployments(self, game_id: uuid.UUID) -> list[Deployment]:
         async with self._sessions() as db:
@@ -72,12 +92,26 @@ class DeployService:
             ).all()
             return list(rows)
 
+    async def list_user_deployments(
+        self, game_id: uuid.UUID, user_id: uuid.UUID
+    ) -> list[DeploymentOut]:
+        await self._game_service.get_owned_game(game_id, user_id)
+        rows = await self.list_deployments(game_id)
+        return [DeploymentOut.model_validate(r) for r in rows]
+
+    async def trigger_user_deploy(
+        self, game_id: uuid.UUID, user_id: uuid.UUID
+    ) -> DeploymentOut:
+        await self._game_service.get_owned_game(game_id, user_id)
+        dep = await self.trigger_deploy(game_id, wait=False)
+        return DeploymentOut.model_validate(dep)
+
     async def trigger_deploy(self, game_id: uuid.UUID, *, wait: bool = False) -> Deployment:
         async with self._sessions() as db:
             running = await db.scalar(
                 select(Deployment).where(
                     Deployment.game_id == game_id,
-                    Deployment.status == "deploying",
+                    Deployment.status == DeploymentStatus.DEPLOYING,
                 )
             )
             if running is not None:
@@ -91,7 +125,7 @@ class DeployService:
             deployment = Deployment(
                 game_id=game_id,
                 seq=int(max_seq or 0) + 1,
-                status="deploying",
+                status=DeploymentStatus.DEPLOYING,
             )
             db.add(deployment)
             await db.commit()
@@ -130,7 +164,7 @@ class DeployService:
                 dep = await db.get(Deployment, deployment_id)
                 game = await db.get(Game, game_id)
                 if dep is not None:
-                    dep.status = "deployed"
+                    dep.status = DeploymentStatus.DEPLOYED
                     dep.url = public_url
                     dep.archive_key = archive_key
                     dep.finished_at = datetime.now(UTC)
@@ -143,7 +177,7 @@ class DeployService:
             async with self._sessions() as db:
                 dep = await db.get(Deployment, deployment_id)
                 if dep is not None:
-                    dep.status = "failed"
-                    dep.error_message = str(err)[:2000]
+                    dep.status = DeploymentStatus.FAILED
+                    dep.error_message = str(err)[:DEPLOYMENT_ERROR_MAX_LENGTH]
                     dep.finished_at = datetime.now(UTC)
                     await db.commit()

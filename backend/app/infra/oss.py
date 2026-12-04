@@ -7,6 +7,11 @@ from datetime import UTC, datetime
 import oss2
 
 from app.config import settings
+from app.constants import (
+    OSS_DELETE_BATCH_SIZE,
+    OSS_PRESIGN_EXPIRES_SECONDS,
+    OSS_SNAPSHOT_TS_FORMAT,
+)
 
 
 class OssClient:
@@ -21,18 +26,18 @@ class OssClient:
         return f"{self._prefix}/games/{game_id}/"
 
     def workspace_snapshot_key(self, game_id: uuid.UUID) -> str:
-        ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        ts = datetime.now(UTC).strftime(OSS_SNAPSHOT_TS_FORMAT)
         return f"{self._prefix}/games/{game_id}/workspace/{ts}.tar.gz"
 
     def deployment_archive_key(self, game_id: uuid.UUID, seq: int) -> str:
         return f"{self._prefix}/games/{game_id}/deployments/v{seq}.zip"
 
-    async def presign_put(self, key: str, expires: int = 900) -> str:
+    async def presign_put(self, key: str, expires: int = OSS_PRESIGN_EXPIRES_SECONDS) -> str:
         return await asyncio.to_thread(
             self._bucket.sign_url, "PUT", key, expires, slash_safe=True
         )
 
-    async def presign_get(self, key: str, expires: int = 900) -> str:
+    async def presign_get(self, key: str, expires: int = OSS_PRESIGN_EXPIRES_SECONDS) -> str:
         return await asyncio.to_thread(
             self._bucket.sign_url, "GET", key, expires, slash_safe=True
         )
@@ -55,7 +60,7 @@ class OssClient:
             batch: list[str] = []
             for obj in oss2.ObjectIterator(self._bucket, prefix=prefix):
                 batch.append(obj.key)
-                if len(batch) >= 1000:
+                if len(batch) >= OSS_DELETE_BATCH_SIZE:
                     self._bucket.batch_delete_objects(batch)
                     batch.clear()
             if batch:

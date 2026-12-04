@@ -5,9 +5,11 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from app.constants import GAME_NAME_MAX_LENGTH, GAME_NAME_MIN_LENGTH
+
 
 class GameCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=GAME_NAME_MIN_LENGTH, max_length=GAME_NAME_MAX_LENGTH)
 
 
 class GameOut(BaseModel):

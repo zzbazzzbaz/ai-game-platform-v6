@@ -17,13 +17,29 @@ from tencentcloud.tcbr.v20220217 import models as tcbr_models
 from tencentcloud.tcbr.v20220217 import tcbr_client
 
 from app.config import settings
+from app.constants import (
+    CLOUDBASE_CONTAINER_PORT,
+    CLOUDBASE_FAILED_RECORD_STATUSES,
+    CLOUDBASE_HEALTH_CHECK_INTERVAL_SECONDS,
+    CLOUDBASE_HEALTH_CHECK_MAX_ATTEMPTS,
+    CLOUDBASE_HEALTH_CHECK_PATH,
+    CLOUDBASE_HEALTH_CHECK_TIMEOUT_SECONDS,
+    CLOUDBASE_ONLINE_SERVER_STATUSES,
+    CLOUDBASE_POLL_INTERVAL_SECONDS,
+    CLOUDBASE_POLL_TIMEOUT_SECONDS,
+    CLOUDBASE_READY_RECORD_STATUS,
+    CLOUDBASE_SERVER_PREFIX,
+    CLOUDBASE_SUBMIT_MAX_ATTEMPTS,
+    CLOUDBASE_SUBMIT_RETRY_INTERVAL_SECONDS,
+    CLOUDBASE_UPLOAD_TIMEOUT_SECONDS,
+    ENV_KEY_DATABASE_URL,
+    TCB_API_ENDPOINT,
+    TCBR_API_ENDPOINT,
+)
+from app.exceptions import CloudBaseError
 from app.infra.game_pg import game_sid
 
 logger = logging.getLogger(__name__)
-
-
-class CloudBaseError(RuntimeError):
-    """CloudBase 构建或云托管发布异常。"""
 
 
 class CloudBaseClient:
@@ -32,15 +48,15 @@ class CloudBaseClient:
     def __init__(self) -> None:
         cred = credential.Credential(settings.tencent_secret_id, settings.tencent_secret_key)
 
-        tcb_http = HttpProfile(endpoint="tcb.tencentcloudapi.com")
+        tcb_http = HttpProfile(endpoint=TCB_API_ENDPOINT)
         self._tcb = tcb_client.TcbClient(cred, settings.tcb_region, ClientProfile(httpProfile=tcb_http))
 
-        tcbr_http = HttpProfile(endpoint="tcbr.tencentcloudapi.com")
+        tcbr_http = HttpProfile(endpoint=TCBR_API_ENDPOINT)
         self._tcbr = tcbr_client.TcbrClient(cred, settings.tcb_region, ClientProfile(httpProfile=tcbr_http))
 
     @staticmethod
     def server_name(game_id: uuid.UUID) -> str:
-        return f"g-{game_sid(game_id)}"
+        return f"{CLOUDBASE_SERVER_PREFIX}{game_sid(game_id)}"
 
     def _latest_deploy_time(self, server_name: str) -> str | None:
         try:
@@ -77,7 +93,7 @@ class CloudBaseClient:
         build_resp = self._tcb.DescribeCloudBaseBuildService(build_req)
 
         headers = {kv.Key: kv.Value for kv in (build_resp.UploadHeaders or [])}
-        with httpx.Client(timeout=300.0) as client:
+        with httpx.Client(timeout=CLOUDBASE_UPLOAD_TIMEOUT_SECONDS) as client:
             put_res = client.put(build_resp.UploadUrl, content=zip_bytes, headers=headers)
             put_res.raise_for_status()
 
@@ -107,7 +123,7 @@ class CloudBaseClient:
             _item("EnvParam", val=json.dumps(env_vars)),
             _item("InitialDelaySeconds", int_val=0),
             _item("HasDockerfile", bool_val=True),
-            _item("Port", int_val=3000),
+            _item("Port", int_val=CLOUDBASE_CONTAINER_PORT),
             _item("Dockerfile", val="Dockerfile"),
         ]
 
@@ -118,7 +134,7 @@ class CloudBaseClient:
         deploy_info.ReleaseType = "FULL"
 
         exists = self._server_exists(server_name)
-        for attempt in range(12):
+        for attempt in range(CLOUDBASE_SUBMIT_MAX_ATTEMPTS):
             try:
                 if exists:
                     req = tcbr_models.UpdateCloudRunServerRequest()
@@ -137,15 +153,18 @@ class CloudBaseClient:
                 return prev_time
             except TencentCloudSDKException as err:
                 msg = str(err)
-                if ("ResourceInUse" in msg or "运行中" in msg) and attempt < 11:
-                    time.sleep(20)
+                if (
+                    ("ResourceInUse" in msg or "运行中" in msg)
+                    and attempt < CLOUDBASE_SUBMIT_MAX_ATTEMPTS - 1
+                ):
+                    time.sleep(CLOUDBASE_SUBMIT_RETRY_INTERVAL_SECONDS)
                     exists = self._server_exists(server_name)
                     continue
                 raise CloudBaseError(f"提交云托管部署失败: {err}") from err
         raise CloudBaseError("云托管服务持续繁忙，提交超时")
 
     def _poll_ready_sync(self, server_name: str, prev_deploy_time: str | None) -> str:
-        deadline = time.time() + 900
+        deadline = time.time() + CLOUDBASE_POLL_TIMEOUT_SECONDS
         while time.time() < deadline:
             try:
                 detail_req = tcbr_models.DescribeCloudRunServerDetailRequest()
@@ -164,13 +183,16 @@ class CloudBaseClient:
                 if records:
                     latest = max(records, key=lambda r: r.DeployTime or "")
                     rec_status = (latest.Status or "").lower()
-                    if latest.DeployTime != prev_deploy_time and rec_status in {"fail", "failed", "error", "build_fail"}:
+                    if (
+                        latest.DeployTime != prev_deploy_time
+                        and rec_status in CLOUDBASE_FAILED_RECORD_STATUSES
+                    ):
                         raise CloudBaseError(f"CloudBase 镜像构建或发布失败（状态: {latest.Status}）")
                     if (
                         domain
-                        and status in {"", "running", "normal", "online"}
+                        and status in CLOUDBASE_ONLINE_SERVER_STATUSES
                         and latest.DeployTime != prev_deploy_time
-                        and rec_status == "normal"
+                        and rec_status == CLOUDBASE_READY_RECORD_STATUS
                     ):
                         url = domain if domain.startswith("http") else f"https://{domain}"
                         return url.rstrip("/")
@@ -178,29 +200,31 @@ class CloudBaseClient:
                 raise
             except Exception as err:
                 logger.debug("轮询 CloudRun 状态暂未就绪: %s", err)
-            time.sleep(10)
+            time.sleep(CLOUDBASE_POLL_INTERVAL_SECONDS)
         raise CloudBaseError("等待 CloudBase 云托管服务就绪超时（15 分钟）")
 
     async def deploy_package(
         self, game_id: uuid.UUID, zip_bytes: bytes, *, db_url: str | None
     ) -> str:
         server_name = self.server_name(game_id)
-        env_vars = {"PORT": "3000", "NODE_ENV": "production"}
+        env_vars = {"PORT": str(CLOUDBASE_CONTAINER_PORT), "NODE_ENV": "production"}
         if db_url:
-            env_vars["DATABASE_URL"] = db_url
+            env_vars[ENV_KEY_DATABASE_URL] = db_url
 
         prev_time = await asyncio.to_thread(self._submit_deploy_sync, server_name, zip_bytes, env_vars)
         base_url = await asyncio.to_thread(self._poll_ready_sync, server_name, prev_time)
 
         # 探测线上容器 /api/health 确保冷启动真正可访问
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-            for _ in range(40):
+        async with httpx.AsyncClient(
+            timeout=CLOUDBASE_HEALTH_CHECK_TIMEOUT_SECONDS, follow_redirects=True
+        ) as client:
+            for _ in range(CLOUDBASE_HEALTH_CHECK_MAX_ATTEMPTS):
                 try:
-                    resp = await client.get(f"{base_url}/api/health")
+                    resp = await client.get(f"{base_url}{CLOUDBASE_HEALTH_CHECK_PATH}")
                     if resp.status_code == 200:
                         return base_url
                 except Exception:
                     pass
-                await asyncio.sleep(5)
+                await asyncio.sleep(CLOUDBASE_HEALTH_CHECK_INTERVAL_SECONDS)
 
         return base_url

@@ -8,6 +8,7 @@ from sqlalchemy import DateTime, ForeignKey, Text, Uuid, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.constants import INITIAL_CONVERSATION_TITLE
 from app.models.base import Base
 
 
@@ -21,7 +22,7 @@ class Conversation(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
-    title: Mapped[str] = mapped_column(Text, nullable=False, default="初始会话")
+    title: Mapped[str] = mapped_column(Text, nullable=False, default=INITIAL_CONVERSATION_TITLE)
     messages: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     ui_messages: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(

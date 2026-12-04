@@ -3,12 +3,14 @@ from __future__ import annotations
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pydantic_ai.messages import ModelMessage
 
-from app.services.deploy_service import DeployService
-from app.services.game_db_service import GameDbService
-from app.services.sandbox_manager import SandboxManager
+if TYPE_CHECKING:
+    from app.services.deploy_service import DeployService
+    from app.services.game_db_service import GameDbService
+    from app.services.sandbox_manager import SandboxManager
 
 
 @dataclass(frozen=True)

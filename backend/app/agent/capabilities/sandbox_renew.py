@@ -9,6 +9,7 @@ from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tools import ToolDefinition
 
 from app.agent.context import AgentDeps
+from app.constants import AGENT_RENEW_THROTTLE_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +26,9 @@ class SandboxRenewCapability(AbstractCapability[AgentDeps]):
         args: dict[str, Any],
         result: Any,
     ) -> Any:
-        await ctx.deps.sandbox_manager.renew(ctx.deps.game_id, throttle_seconds=30.0)
+        await ctx.deps.sandbox_manager.renew(
+            ctx.deps.game_id, throttle_seconds=AGENT_RENEW_THROTTLE_SECONDS
+        )
         if ctx.deps.persist_step is not None and ctx.messages:
             try:
                 await ctx.deps.persist_step(list(ctx.messages))

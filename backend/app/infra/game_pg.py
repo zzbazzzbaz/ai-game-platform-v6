@@ -10,6 +10,11 @@ import psycopg
 from psycopg import sql
 
 from app.config import settings
+from app.constants import (
+    GAME_PG_CONNECT_TIMEOUT_SECONDS,
+    GAME_PG_DB_PREFIX,
+    GAME_PG_ROLE_SUFFIX,
+)
 
 
 def game_sid(game_id: uuid.UUID | str) -> str:
@@ -29,8 +34,8 @@ class GamePgClient:
 
     def build_url(self, game_id: uuid.UUID) -> str:
         sid = game_sid(game_id)
-        dbname = f"game_{sid}"
-        role = f"game_{sid}_rw"
+        dbname = f"{GAME_PG_DB_PREFIX}{sid}"
+        role = f"{GAME_PG_DB_PREFIX}{sid}{GAME_PG_ROLE_SUFFIX}"
         password = self._derive_password(game_id)
         return (
             f"postgresql://{role}:{password}"
@@ -40,8 +45,8 @@ class GamePgClient:
 
     def _provision_sync(self, game_id: uuid.UUID) -> str:
         sid = game_sid(game_id)
-        dbname = f"game_{sid}"
-        role = f"game_{sid}_rw"
+        dbname = f"{GAME_PG_DB_PREFIX}{sid}"
+        role = f"{GAME_PG_DB_PREFIX}{sid}{GAME_PG_ROLE_SUFFIX}"
         password = self._derive_password(game_id)
 
         with psycopg.connect(
@@ -51,7 +56,7 @@ class GamePgClient:
             user=settings.pg_admin_user,
             password=settings.pg_admin_password,
             sslmode=settings.game_db_sslmode,
-            connect_timeout=15,
+            connect_timeout=GAME_PG_CONNECT_TIMEOUT_SECONDS,
             autocommit=True,
         ) as admin_conn:
             with admin_conn.cursor() as cur:
@@ -91,7 +96,7 @@ class GamePgClient:
             user=settings.pg_admin_user,
             password=settings.pg_admin_password,
             sslmode=settings.game_db_sslmode,
-            connect_timeout=15,
+            connect_timeout=GAME_PG_CONNECT_TIMEOUT_SECONDS,
             autocommit=True,
         ) as game_conn:
             with game_conn.cursor() as cur:

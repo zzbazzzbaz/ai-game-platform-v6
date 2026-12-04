@@ -5,6 +5,8 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.constants import ENV_KEY_DATABASE_URL
+from app.exceptions import GameDbProvisionError, NotFoundError
 from app.infra.game_pg import GamePgClient
 from app.models.game import Game
 from app.services.sandbox_manager import SandboxManager
@@ -29,10 +31,13 @@ class GameDbService:
         async with self._sessions() as db:
             game = await db.get(Game, game_id)
             if game is None:
-                raise ValueError("游戏不存在")
+                raise NotFoundError("游戏项目不存在")
 
             if not game.db_url:
-                db_url = await self._game_pg.provision_database(game_id)
+                try:
+                    db_url = await self._game_pg.provision_database(game_id)
+                except Exception as err:
+                    raise GameDbProvisionError(f"数据库开通失败: {err}") from err
                 game.db_url = db_url
                 await db.commit()
             else:
@@ -43,7 +48,7 @@ class GameDbService:
         if active_sandbox_id:
             try:
                 sandbox = await self._sandbox_manager.sandbox_client.connect(active_sandbox_id)
-                await self._sandbox_manager.inject_env(sandbox, {"DATABASE_URL": db_url})
+                await self._sandbox_manager.inject_env(sandbox, {ENV_KEY_DATABASE_URL: db_url})
             except Exception as err:
                 logger.warning("向运行中沙盒注入 DATABASE_URL 失败（下次唤醒会自动注入）: %s", err)
 

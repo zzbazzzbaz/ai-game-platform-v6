@@ -16,23 +16,31 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
+from app.constants import (
+    ENV_KEY_DATABASE_URL,
+    SANDBOX_ARCHIVE_EXCLUDES,
+    SANDBOX_BUILD_CHECK_TIMEOUT_SECONDS,
+    SANDBOX_BUILD_CMD,
+    SANDBOX_CMD_DEFAULT_TIMEOUT_SECONDS,
+    SANDBOX_CURL_RETRY_COUNT,
+    SANDBOX_DEPLOY_BUILD_TIMEOUT_SECONDS,
+    SANDBOX_DEPLOY_TAR_TMP,
+    SANDBOX_EXPORT_TAR_TIMEOUT_SECONDS,
+    SANDBOX_INJECT_ENV_TIMEOUT_SECONDS,
+    SANDBOX_PREPARE_TIMEOUT_SECONDS,
+    SANDBOX_PREPARE_WORKSPACE_SCRIPT,
+    SANDBOX_RESTORE_TIMEOUT_SECONDS,
+    SANDBOX_SNAPSHOT_TAR_TMP,
+    SANDBOX_START_DEV_SCRIPT,
+    SANDBOX_START_DEV_TIMEOUT_SECONDS,
+    WORKSPACE_PROVIDER_E2B,
+)
+from app.exceptions import SandboxInfraError
 from app.infra.oss import OssClient
-from app.infra.sandbox import SandboxClient, SandboxInfraError
+from app.infra.sandbox import SandboxClient
 from app.models.game import Game
 
 logger = logging.getLogger(__name__)
-
-TAR_TMP = "/tmp/workspace-snapshot.tar.gz"
-ARCHIVE_EXCLUDES = (
-    "node_modules",
-    ".runtime",
-    "dist",
-    ".git",
-    ".env",
-    ".cache",
-    "__pycache__",
-    ".pydantic-ai-harness",
-)
 
 
 def _now() -> datetime:
@@ -48,7 +56,7 @@ class SandboxSessionInfo:
 
     @property
     def workspace_ref(self) -> WorkspaceRef:
-        return WorkspaceRef(provider="e2b", id=self.sandbox_id)
+        return WorkspaceRef(provider=WORKSPACE_PROVIDER_E2B, id=self.sandbox_id)
 
 
 class SandboxManager:
@@ -117,7 +125,9 @@ class SandboxManager:
                     sandbox = await self._boot_and_restore(game)
 
                 # 确保开发预览服务运行中
-                await self.sandbox_client.run_cmd(sandbox, "/opt/sandbox/start-dev.sh", timeout=45)
+                await self.sandbox_client.run_cmd(
+                    sandbox, SANDBOX_START_DEV_SCRIPT, timeout=SANDBOX_START_DEV_TIMEOUT_SECONDS
+                )
 
                 expires_at = _now() + timedelta(seconds=settings.sandbox_ttl_seconds)
                 game.sandbox_id = sandbox.sandbox_id
@@ -139,22 +149,25 @@ class SandboxManager:
             if game.snapshot_key and await self.oss.exists(game.snapshot_key):
                 get_url = await self.oss.presign_get(game.snapshot_key)
                 restore_cmd = (
-                    f"curl -fsSL --retry 3 {shlex.quote(get_url)} -o {TAR_TMP} && "
+                    f"curl -fsSL --retry {SANDBOX_CURL_RETRY_COUNT} {shlex.quote(get_url)} "
+                    f"-o {SANDBOX_SNAPSHOT_TAR_TMP} && "
                     f"rm -rf {work_dir} && mkdir -p {work_dir} && "
-                    f"tar -xzf {TAR_TMP} -C {work_dir} && "
-                    f"rm -f {TAR_TMP} && "
-                    "/opt/sandbox/prepare-workspace.sh"
+                    f"tar -xzf {SANDBOX_SNAPSHOT_TAR_TMP} -C {work_dir} && "
+                    f"rm -f {SANDBOX_SNAPSHOT_TAR_TMP} && "
+                    f"{SANDBOX_PREPARE_WORKSPACE_SCRIPT}"
                 )
-                await self.sandbox_client.run_cmd(sandbox, restore_cmd, timeout=120)
+                await self.sandbox_client.run_cmd(
+                    sandbox, restore_cmd, timeout=SANDBOX_RESTORE_TIMEOUT_SECONDS
+                )
                 logger.info("已从北京 OSS 快照恢复工作区 game=%s key=%s", game.id, game.snapshot_key)
             else:
                 await self.sandbox_client.run_cmd(
-                    sandbox, "/opt/sandbox/prepare-workspace.sh", timeout=60
+                    sandbox, SANDBOX_PREPARE_WORKSPACE_SCRIPT, timeout=SANDBOX_PREPARE_TIMEOUT_SECONDS
                 )
                 logger.info("已使用默认游戏模板初始化工作区 game=%s", game.id)
 
             if game.db_url:
-                await self.inject_env(sandbox, {"DATABASE_URL": game.db_url})
+                await self.inject_env(sandbox, {ENV_KEY_DATABASE_URL: game.db_url})
 
             return sandbox
         except Exception:
@@ -168,7 +181,7 @@ class SandboxManager:
         await self.sandbox_client.run_cmd(
             sandbox,
             f"echo {shlex.quote(encoded)} | base64 -d > {env_path}",
-            timeout=15,
+            timeout=SANDBOX_INJECT_ENV_TIMEOUT_SECONDS,
         )
 
     # ---------- 存活续签（前端心跳 + Agent 工具执行钩子共用） ----------
@@ -218,17 +231,22 @@ class SandboxManager:
     async def _upload_workspace_tar(
         self, game_id: uuid.UUID, sandbox: e2b.AsyncSandbox
     ) -> str:
-        excludes = " ".join(f"--exclude={shlex.quote('./' + name)}" for name in ARCHIVE_EXCLUDES)
+        excludes = " ".join(
+            f"--exclude={shlex.quote('./' + name)}" for name in SANDBOX_ARCHIVE_EXCLUDES
+        )
         work_dir = shlex.quote(settings.sandbox_workspace_dir)
         key = self.oss.workspace_snapshot_key(game_id)
         put_url = await self.oss.presign_put(key)
 
         cmd = (
-            f"tar -czf {TAR_TMP} -C {work_dir} {excludes} . && "
-            f"curl -fsS --retry 3 -X PUT -T {TAR_TMP} {shlex.quote(put_url)} && "
-            f"rm -f {TAR_TMP}"
+            f"tar -czf {SANDBOX_SNAPSHOT_TAR_TMP} -C {work_dir} {excludes} . && "
+            f"curl -fsS --retry {SANDBOX_CURL_RETRY_COUNT} -X PUT -T {SANDBOX_SNAPSHOT_TAR_TMP} "
+            f"{shlex.quote(put_url)} && "
+            f"rm -f {SANDBOX_SNAPSHOT_TAR_TMP}"
         )
-        await self.sandbox_client.run_cmd(sandbox, cmd, timeout=120)
+        await self.sandbox_client.run_cmd(
+            sandbox, cmd, timeout=SANDBOX_CMD_DEFAULT_TIMEOUT_SECONDS
+        )
         if not await self.oss.exists(key):
             raise SandboxInfraError("上传工作区快照到 OSS 后校验不存在")
         return key
@@ -303,22 +321,42 @@ class SandboxManager:
             except TimeoutError:
                 pass
 
-    # ---------- 打包下载发布用源码 & 删除清理 ----------
+    # ---------- 构建校验、打包导出发布用源码 & 删除清理 ----------
+
+    async def verify_build(self, game_id: uuid.UUID) -> None:
+        """唤醒沙盒并执行一次前端构建校验，确认代码无语法或打包错误。"""
+        info = await self.ensure(game_id)
+        sandbox = await self.sandbox_client.connect(info.sandbox_id)
+        work_dir = shlex.quote(settings.sandbox_workspace_dir)
+        await self.sandbox_client.run_cmd(
+            sandbox,
+            f"cd {work_dir} && {SANDBOX_BUILD_CMD}",
+            timeout=SANDBOX_BUILD_CHECK_TIMEOUT_SECONDS,
+        )
 
     async def export_deploy_tar_gz(self, game_id: uuid.UUID) -> bytes:
         """在沙盒中校验 npm run build 并导出用于部署 CloudBase 的源码 tar.gz 字节流。"""
         info = await self.ensure(game_id)
         sandbox = await self.sandbox_client.connect(info.sandbox_id)
         work_dir = shlex.quote(settings.sandbox_workspace_dir)
-        excludes = " ".join(f"--exclude={shlex.quote('./' + name)}" for name in ARCHIVE_EXCLUDES)
-        export_tar = "/tmp/deploy-src.tar.gz"
+        excludes = " ".join(
+            f"--exclude={shlex.quote('./' + name)}" for name in SANDBOX_ARCHIVE_EXCLUDES
+        )
 
         # 单独运行 build 以便准确捕获构建错误，再导出 base64
-        await self.sandbox_client.run_cmd(sandbox, f"cd {work_dir} && npm run build", timeout=180)
+        await self.sandbox_client.run_cmd(
+            sandbox,
+            f"cd {work_dir} && {SANDBOX_BUILD_CMD}",
+            timeout=SANDBOX_DEPLOY_BUILD_TIMEOUT_SECONDS,
+        )
         b64_out = await self.sandbox_client.run_cmd(
             sandbox,
-            f"tar -czf {export_tar} -C {work_dir} {excludes} . && base64 -w 0 {export_tar} && rm -f {export_tar}",
-            timeout=60,
+            (
+                f"tar -czf {SANDBOX_DEPLOY_TAR_TMP} -C {work_dir} {excludes} . && "
+                f"base64 -w 0 {SANDBOX_DEPLOY_TAR_TMP} && "
+                f"rm -f {SANDBOX_DEPLOY_TAR_TMP}"
+            ),
+            timeout=SANDBOX_EXPORT_TAR_TIMEOUT_SECONDS,
         )
         return base64.b64decode(b64_out.strip())
 
