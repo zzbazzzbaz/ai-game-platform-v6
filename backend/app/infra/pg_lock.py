@@ -28,29 +28,24 @@ def _scoped_advisory_lock_key(
 
 
 def game_advisory_lock_key(game_id: uuid.UUID) -> int:
-    """将游戏 UUID 映射为与全局巡检锁互斥的 PostgreSQL 64 位有符号咨询锁 key。"""
     return _scoped_advisory_lock_key(
         game_id, SANDBOX_GAME_LOCK_DIGEST_KEY, collision_xor=1
     )
 
 
 def game_db_advisory_lock_key(game_id: uuid.UUID) -> int:
-    """将游戏 UUID 映射为数据库开通专用的 PostgreSQL 64 位有符号咨询锁 key。"""
     return _scoped_advisory_lock_key(
         game_id, GAME_DB_LOCK_DIGEST_KEY, collision_xor=2
     )
 
 
 def game_deploy_advisory_lock_key(game_id: uuid.UUID) -> int:
-    """将游戏 UUID 映射为部署触发专用的 PostgreSQL 64 位有符号咨询锁 key。"""
     return _scoped_advisory_lock_key(
         game_id, GAME_DEPLOY_LOCK_DIGEST_KEY, collision_xor=3
     )
 
 
 class PgAdvisoryLocker:
-    """基于 PostgreSQL 会话级咨询锁与 AUTOCOMMIT 独占连接的分布式锁管理器。"""
-
     def __init__(self, engine: AsyncEngine) -> None:
         self._engine = engine
 
@@ -98,7 +93,6 @@ class PgAdvisoryLocker:
 
     @asynccontextmanager
     async def lock(self, key: int) -> AsyncIterator[None]:
-        """阻塞等待并持有指定 key 的 PG 会话级咨询锁，退出时自动释放。"""
         conn = await self._acquire_autocommit_conn()
         try:
             await conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": key})
@@ -112,7 +106,6 @@ class PgAdvisoryLocker:
 
     @asynccontextmanager
     async def try_lock(self, key: int) -> AsyncIterator[bool]:
-        """非阻塞尝试获取指定 key 的 PG 会话级咨询锁；仅获取成功时保持连接并最终释放。"""
         conn = await self._acquire_autocommit_conn()
         try:
             acquired = bool(

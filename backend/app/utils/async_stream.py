@@ -16,7 +16,6 @@ def run_detached_stream[T](
     *,
     task_set: set[asyncio.Task[None]],
 ) -> AsyncIterator[T]:
-    """在后台独立 Task 中运行流生产者；客户端断开消费后不中断生产者执行。"""
     queue: asyncio.Queue[T | _Sentinel] = asyncio.Queue()
     client_connected = True
 

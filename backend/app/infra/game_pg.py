@@ -18,8 +18,6 @@ GAME_PG_CONNECT_TIMEOUT_SECONDS = 15
 
 
 class GamePgClient:
-    """游戏业务 PostgreSQL 管理员驱动（按游戏隔离建库与授权）。"""
-
     @staticmethod
     def _generate_password() -> str:
         return secrets.token_urlsafe(GAME_PG_PASSWORD_BYTES)

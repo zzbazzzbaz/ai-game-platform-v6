@@ -12,8 +12,6 @@ logger = logging.getLogger(__name__)
 
 
 class StepPersistenceCapability(AbstractCapability[AgentDeps]):
-    """每次工具回传给模型前增量落库完整会话进度（确保消息中的工具调用均已闭环）。"""
-
     async def before_model_request(
         self,
         ctx: RunContext[AgentDeps],

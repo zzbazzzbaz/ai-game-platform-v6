@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# 服务器端部署脚本（由 CD 流水线 scp 后执行，在部署目录下运行）
-# 流程: 记录当前版本 → 拉新镜像 → 用新镜像迁移数据库 → 替换容器 → 健康检查 → 失败则回滚
 set -euo pipefail
 
 HEALTH_URL="http://127.0.0.1:18080/api/health"
 
-# 记录当前运行镜像 ID（首次部署时容器不存在，则为空）
 PREV_API_ID=$(docker inspect --format '{{.Image}}' aigame-v6-api 2>/dev/null || true)
 PREV_WEB_ID=$(docker inspect --format '{{.Image}}' aigame-v6-web 2>/dev/null || true)
 API_REF=$(docker compose config --images | grep -- '-api' | head -1)
@@ -29,7 +26,6 @@ rollback() {
   fi
 }
 
-# 1) 先起 postgres，再用新镜像在独立容器里迁移；失败时旧容器未被替换，线上不受影响
 docker compose up -d postgres
 if ! docker compose run --rm --no-deps api uv run --no-sync alembic upgrade head; then
   echo "!!! 数据库迁移失败，中止部署；线上仍运行旧版本"
@@ -41,7 +37,6 @@ if ! docker compose run --rm --no-deps api uv run --no-sync alembic upgrade head
   exit 1
 fi
 
-# 2) 替换容器并健康检查
 docker compose up -d --force-recreate --remove-orphans
 for i in $(seq 1 30); do
   if curl -fsS "$HEALTH_URL" >/dev/null 2>&1; then

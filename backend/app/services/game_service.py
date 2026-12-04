@@ -22,8 +22,6 @@ class GameSummary:
 
 
 class GameService:
-    """游戏项目 CRUD 与归属鉴权服务。"""
-
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],

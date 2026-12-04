@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from typing import Literal
 
-# ---------- 应用元信息与路由 ----------
-
 APP_TITLE = "AI Game Platform V6"
 APP_VERSION = "0.1.0"
 APP_TAG = "ai-game-platform-v6"
@@ -12,8 +10,6 @@ HEALTH_PATH = "/api/health"
 LOG_FORMAT = "%(asctime)s %(levelname)s [%(name)s] %(message)s"
 
 
-# ---------- 认证与 Cookie ----------
-
 USERNAME_MIN_LENGTH = 2
 USERNAME_MAX_LENGTH = 64
 PASSWORD_MIN_LENGTH = 4
@@ -21,8 +17,6 @@ PASSWORD_MAX_LENGTH = 128
 SESSION_COOKIE_PATH = "/"
 SESSION_COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
 
-
-# ---------- 游戏、会话与部署业务规则 ----------
 
 GAME_NAME_MIN_LENGTH = 1
 GAME_NAME_MAX_LENGTH = 100
@@ -38,8 +32,6 @@ DEPLOYMENT_STATUS_MAX_LENGTH = 32
 DEPLOYMENT_ERROR_MAX_LENGTH = 2000
 INTERRUPTED_DEPLOYMENT_ERROR = "服务重启导致进行中的部署中断，请重新发起部署"
 
-
-# ---------- Agent 与调度运行时 ----------
 
 SUPPORTED_LLM_PROVIDER = "deepseek"
 DOCKER_SKILLS_DIR = "/app/skills"

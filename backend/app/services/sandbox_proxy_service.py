@@ -30,13 +30,10 @@ SANDBOX_PROXY_SHIM_MARKER = "data-sbx-shim"
 _SHIM_JS = (
     Path(__file__).resolve().parents[1] / "assets" / "sandbox_shim.js"
 ).read_text(encoding="utf-8").strip()
-# 为旧模板快照动态注入路径重写垫片，兼容任意根路径请求
 SANDBOX_PROXY_SHIM_SCRIPT = f"<script {SANDBOX_PROXY_SHIM_MARKER}>\n{_SHIM_JS}\n</script>"
 
 
 class SandboxProxyService:
-    """沙盒同源预览反向代理服务：负责 ID 校验、SSE 透传与 HTML 路径重写垫片注入。"""
-
     def validate_sandbox_id(self, sandbox_id: str) -> None:
         if not SANDBOX_ID_PATTERN.match(sandbox_id):
             raise BadRequestError("非法沙盒 ID")
@@ -98,7 +95,6 @@ class SandboxProxyService:
 
         req_headers = self.filter_request_headers(headers)
 
-        # SSE 长连接单独走流式转发
         if path == SANDBOX_DEV_RELOAD_PATH or "text/event-stream" in headers.get("accept", ""):
             client = httpx.AsyncClient(timeout=None)
             try:

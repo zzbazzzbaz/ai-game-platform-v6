@@ -1,4 +1,3 @@
-// 平台核心服务入口（健康检查 + 实时热重载 SSE + 静态资源 + 挂载 server/routes.js）
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,7 +28,6 @@ app.get("/api/health", (_req, res) => {
   res.json({ ok: true });
 });
 
-// 开发态：SSE 毫秒级通知用户浏览器刷新 dist 产物 + 版本号兜底接口
 const sseClients = new Set();
 
 function currentBuildVersion() {
@@ -89,7 +87,6 @@ io.on("connection", (socket) => {
   socket.on("ping", () => socket.emit("pong"));
 });
 
-// 挂载游戏自定义后端路由 / Socket.IO 逻辑（server/routes.js）
 const routesFile = path.join(ROOT, "server/routes.js");
 if (fs.existsSync(routesFile)) {
   try {
@@ -102,7 +99,6 @@ if (fs.existsSync(routesFile)) {
   }
 }
 
-// 托管 dist 与 public 静态资源（禁用开发态缓存，确保浏览器拿到最新产物）
 app.use(
   "/dist",
   express.static(path.join(ROOT, "dist"), {

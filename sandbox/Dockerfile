@@ -1,5 +1,4 @@
 # syntax=docker/dockerfile:1.7
-# 阿里云北京区 Agent Sandbox Lite 镜像（无浏览器/无 VNC，极速冷启动）
 FROM fc-e2b-registry.cn-beijing.cr.aliyuncs.com/runtime-v2/base:v0.0.53
 
 USER root

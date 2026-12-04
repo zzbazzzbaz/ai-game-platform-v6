@@ -29,22 +29,18 @@ _TAR_EXCLUDES = " ".join(f"--exclude={shlex.quote('./' + name)}" for name in SAN
 
 
 def build_pack_tar_cmd(tar_path: str, work_dir: str) -> str:
-    """生成将工作区打包为 tar.gz（排除运行缓存与依赖目录）的命令。"""
     return f"tar -czf {shlex.quote(tar_path)} -C {shlex.quote(work_dir)} {_TAR_EXCLUDES} ."
 
 
 def build_rm_f_cmd(path: str) -> str:
-    """生成强制删除指定临时文件的命令。"""
     return f"rm -f {shlex.quote(path)}"
 
 
 def build_npm_build_cmd(work_dir: str) -> str:
-    """生成在工作区根目录执行前端/工程构建校验的命令。"""
     return f"cd {shlex.quote(work_dir)} && {SANDBOX_BUILD_CMD}"
 
 
 def build_restore_cmd(presigned_get_url: str, work_dir: str) -> str:
-    """生成从预签名 URL 下载快照并恢复工作区环境的命令。"""
     quoted_dir = shlex.quote(work_dir)
     quoted_tar = shlex.quote(SANDBOX_SNAPSHOT_TAR_TMP)
     return (
@@ -58,7 +54,6 @@ def build_restore_cmd(presigned_get_url: str, work_dir: str) -> str:
 
 
 def build_backup_put_cmd(presigned_put_url: str, work_dir: str) -> str:
-    """生成打包工作区并 PUT 上传至预签名 URL 的命令。"""
     quoted_tar = shlex.quote(SANDBOX_SNAPSHOT_TAR_TMP)
     return (
         f"{build_pack_tar_cmd(SANDBOX_SNAPSHOT_TAR_TMP, work_dir)} && "

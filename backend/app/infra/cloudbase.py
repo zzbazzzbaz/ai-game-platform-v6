@@ -42,8 +42,6 @@ CLOUDBASE_HEALTH_CHECK_INTERVAL_SECONDS = 5
 
 
 class CloudBaseClient:
-    """腾讯云 CloudBase 云托管（容器型）发布客户端。"""
-
     def __init__(self) -> None:
         cred = credential.Credential(settings.tencent_secret_id, settings.tencent_secret_key)
 

@@ -16,7 +16,7 @@ export function useDeployStatus(gameId: string, onDeployed?: (url: string) => vo
         onDeployed?.(latest.url);
       }
     } catch {
-      // ignore transient poll error
+      return;
     }
   }, [gameId, onDeployed]);
 

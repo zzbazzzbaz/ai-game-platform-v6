@@ -57,8 +57,6 @@ class SandboxRenewal:
 
 
 class SandboxManager:
-    """管理游戏沙盒 5 分钟存活、双路续签、到期先备份 OSS 再销毁、下次从 OSS 恢复。"""
-
     def __init__(
         self,
         sandbox_client: SandboxClient,
@@ -71,8 +69,6 @@ class SandboxManager:
         self._sessions = session_factory
         self._locker = pg_locker
         self._last_platform_renew: dict[str, float] = {}
-
-    # ---------- 沙盒唤醒 / 恢复 / 启动预览服务 ----------
 
     async def acquire_sandbox(
         self, game_id: uuid.UUID
@@ -138,7 +134,7 @@ class SandboxManager:
                     build_restore_cmd(get_url, work_dir),
                     timeout=SANDBOX_RESTORE_TIMEOUT_SECONDS,
                 )
-                logger.info("已从北京 OSS 快照恢复工作区 game=%s key=%s", game_id, snapshot_key)
+                logger.info("已从 OSS 快照恢复工作区 game=%s key=%s", game_id, snapshot_key)
             else:
                 await self.sandbox_client.run_cmd(
                     sandbox,
@@ -150,8 +146,6 @@ class SandboxManager:
         except Exception:
             await self.sandbox_client.kill(sandbox.sandbox_id)
             raise
-
-    # ---------- 存活续签（前端心跳 + Agent 工具执行钩子共用） ----------
 
     async def renew(
         self, game_id: uuid.UUID, *, throttle_seconds: float = 0.0
@@ -183,8 +177,6 @@ class SandboxManager:
         if res.rowcount == 0:
             return SandboxRenewal(None, None)
         return SandboxRenewal(sandbox_id, expires_at)
-
-    # ---------- 备份工作区到 OSS & 到期回收 ----------
 
     async def _upload_workspace_tar(
         self, game_id: uuid.UUID, sandbox: e2b.AsyncSandbox
@@ -227,7 +219,6 @@ class SandboxManager:
             await db.commit()
 
     async def backup_workspace(self, game_id: uuid.UUID) -> None:
-        """将当前运行中的沙盒工作区打包备份到北京 OSS（对话完成与到期销毁前均调用）。"""
         async with self._locker.game_lock(game_id):
             async with self._sessions() as db:
                 sandbox_id = await db.scalar(select(Game.sandbox_id).where(Game.id == game_id))
@@ -240,7 +231,6 @@ class SandboxManager:
                 await db.commit()
 
     async def expire_and_kill(self, game_id: uuid.UUID) -> bool:
-        """5 分钟存活期满：先备份工作区到北京 OSS，再直接 kill 沙盒。"""
         async with self._locker.try_game_lock(game_id) as acquired:
             if not acquired:
                 return False

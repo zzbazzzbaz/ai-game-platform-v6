@@ -12,8 +12,6 @@ from app.constants import AGENT_RENEW_THROTTLE_SECONDS
 
 
 class SandboxRenewCapability(AbstractCapability[AgentDeps]):
-    """Agent 每次执行工具后自动续签沙盒 5 分钟存活期。"""
-
     async def after_tool_execute(
         self,
         ctx: RunContext[AgentDeps],

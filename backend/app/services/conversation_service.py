@@ -30,8 +30,6 @@ from app.utils.time import utc_now
 
 
 class ConversationService:
-    """游戏会话管理、归属鉴权、标题自动生成与消息持久化服务。"""
-
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -51,7 +49,6 @@ class ConversationService:
 
     @staticmethod
     def repair_dangling_tool_calls(messages: list[ModelMessage]) -> list[ModelMessage]:
-        """补齐被中断轮次中未闭合的 ToolCallPart，避免下游 LLM 校验或 UI 误判为审批等待。"""
         returned_ids = {
             part.tool_call_id
             for msg in messages

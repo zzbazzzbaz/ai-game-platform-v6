@@ -56,8 +56,6 @@ def _tar_gz_to_zip(tar_gz_bytes: bytes) -> bytes:
 
 
 class DeployService:
-    """编排游戏编译校验、OSS 发布包归档、CloudBase 容器部署与历史状态记录。"""
-
     def __init__(
         self,
         sandbox_manager: SandboxManager,
@@ -76,7 +74,6 @@ class DeployService:
         self._tasks: set[asyncio.Task[None]] = set()
 
     async def fail_interrupted_deployments(self) -> None:
-        """启动恢复：将服务重启前中断的部署记录标记为失败。"""
         async with self._sessions() as db:
             await db.execute(
                 update(Deployment)

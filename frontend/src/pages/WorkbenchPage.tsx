@@ -78,7 +78,6 @@ export function WorkbenchPage({ initialGame, onBack }: WorkbenchPageProps) {
     }
   }, [game.id, deploy, sandbox]);
 
-  // 若刷新页面时后台仍有正在进行的 Agent 生成任务，每 2 秒实时拉取增量进度，结束后无缝恢复
   useEffect(() => {
     if (!activeConv?.is_running) return;
     const convId = activeConv.id;
@@ -90,7 +89,7 @@ export function WorkbenchPage({ initialGame, onBack }: WorkbenchPageProps) {
           handleTurnComplete();
         }
       } catch {
-        // ignore transient poll error
+        // transient poll error
       }
     }, 2_000);
     return () => clearInterval(timer);
@@ -118,7 +117,6 @@ export function WorkbenchPage({ initialGame, onBack }: WorkbenchPageProps) {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-zinc-950">
-      {/* 顶栏 */}
       <header className="flex h-13 shrink-0 items-center justify-between border-b border-zinc-800 bg-zinc-900 px-4">
         <div className="flex items-center gap-3">
           <button
@@ -150,7 +148,6 @@ export function WorkbenchPage({ initialGame, onBack }: WorkbenchPageProps) {
         </div>
       </header>
 
-      {/* 主工作区：左侧对话流 + 右侧实时游戏运行预览 */}
       <div className="flex flex-1 overflow-hidden">
         <section className="flex w-[420px] shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/30">
           {activeConv && (

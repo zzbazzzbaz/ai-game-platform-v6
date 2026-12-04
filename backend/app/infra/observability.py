@@ -22,7 +22,6 @@ def is_langfuse_configured() -> bool:
 
 
 def init_observability() -> Langfuse | None:
-    """初始化 Langfuse 客户端与 Pydantic AI OTel 追踪（未配置密钥时静默跳过）。"""
     global _client, _instrumented
 
     if not is_langfuse_configured():
@@ -51,7 +50,6 @@ def init_observability() -> Langfuse | None:
 
 
 def shutdown_observability() -> None:
-    """应用退出时刷新并关闭 Langfuse OTel exporter。"""
     global _client
     if _client is None:
         return
@@ -64,8 +62,6 @@ def shutdown_observability() -> None:
 
 
 class TraceRunHandle:
-    """单次 Agent 对话轮次的追踪句柄，用于更新最终输出或状态。"""
-
     def __init__(self, span: Any | None = None) -> None:
         self._span = span
 
@@ -83,7 +79,6 @@ def trace_agent_turn(
     sandbox_id: str | None,
     user_input: str | None,
 ) -> Iterator[TraceRunHandle]:
-    """为单轮对话建立 root agent observation，并透传 session_id/user_id/metadata/tags。"""
     if _client is None:
         yield TraceRunHandle()
         return

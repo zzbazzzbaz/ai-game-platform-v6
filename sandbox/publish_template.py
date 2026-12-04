@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""构建并发布阿里云北京区 Agent Sandbox Lite 模板（本地与 GitHub Actions 共用）。"""
 from __future__ import annotations
 
 import json
@@ -116,7 +115,7 @@ def main() -> None:
     if not name:
         name = f"ai-game-v6-lite-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}"
 
-    print(f"[template] 开始构建北京区 Lite 沙盒模板: {name}", flush=True)
+    print(f"[template] 开始构建 Lite 沙盒模板: {name}", flush=True)
     BUILD_DIR.mkdir(exist_ok=True)
     try:
         game_tar = _tar_dir(

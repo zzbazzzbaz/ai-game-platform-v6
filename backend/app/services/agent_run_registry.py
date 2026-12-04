@@ -37,8 +37,6 @@ class _LocalRunEntry:
 
 
 class AgentRunRegistry:
-    """管理每个游戏并发运行的 Agent 租约、心跳续期与跨进程取消状态。"""
-
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],

@@ -29,7 +29,6 @@ export function useSandboxHeartbeat(gameId: string) {
     void wakeSandbox();
   }, [wakeSandbox]);
 
-  // 前端存活心跳：每 60 秒续签沙盒 5 分钟存活期
   useEffect(() => {
     if (status !== 'running') return;
     const timer = setInterval(async () => {
@@ -44,7 +43,7 @@ export function useSandboxHeartbeat(gameId: string) {
           setExpiresAt(res.expires_at);
         }
       } catch {
-        // 单次网络抖动不立刻置为离线
+        return;
       }
     }, 60_000);
 

@@ -33,8 +33,6 @@ logger = logging.getLogger(__name__)
 
 
 class ChatService:
-    """编排流式 AI 对话、并发运行锁、断连后台落库与取消控制。"""
-
     def __init__(
         self,
         conversation_service: ConversationService,

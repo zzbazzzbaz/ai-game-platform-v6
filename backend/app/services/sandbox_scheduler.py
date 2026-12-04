@@ -17,8 +17,6 @@ logger = logging.getLogger(__name__)
 
 
 class SandboxScheduler:
-    """基于 APScheduler 与 PG 全局咨询锁的沙盒到期巡检调度器。"""
-
     def __init__(
         self,
         sandbox_manager: SandboxManager,

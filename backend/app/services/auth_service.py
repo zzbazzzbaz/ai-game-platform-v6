@@ -17,8 +17,6 @@ from app.models.user import User
 
 
 class AuthService:
-    """用户注册、登录认证与签名 Session Token 管理服务。"""
-
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._sessions = session_factory
         self._hasher = PasswordHasher()

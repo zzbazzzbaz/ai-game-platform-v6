@@ -12,8 +12,6 @@ from app.models.game import Game
 
 
 class GameDbService:
-    """开通并持久化游戏专属北京独立 PostgreSQL 数据库连接串（按 game_id 加咨询锁幂等开通）。"""
-
     def __init__(
         self,
         game_pg: GamePgClient,

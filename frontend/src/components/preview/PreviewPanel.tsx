@@ -20,7 +20,6 @@ export function PreviewPanel({
 }: PreviewPanelProps) {
   return (
     <div className="relative flex flex-1 flex-col bg-zinc-950">
-      {/* 预览副栏：状态灯 + 手动刷新 + 新标签页打开 */}
       <div className="flex h-10 items-center justify-between border-b border-zinc-800/80 bg-zinc-900/50 px-3 text-xs">
         <div className="flex items-center gap-2">
           <span
@@ -38,7 +37,7 @@ export function PreviewPanel({
             {status === 'running'
               ? 'Lite 沙盒运行中（5 分钟自动续签 · SSE 热同步）'
               : status === 'waking'
-                ? '正在启动北京区沙盒并同步工作区…'
+                ? '正在启动沙盒并同步工作区…'
                 : status === 'sleeping'
                   ? '沙盒已休眠并备份至阿里云 OSS'
                   : '沙盒连接异常'}
@@ -71,7 +70,6 @@ export function PreviewPanel({
         </div>
       </div>
 
-      {/* 预览主体 */}
       <div className="relative flex-1 bg-black">
         {status === 'running' && previewUrl ? (
           <iframe
@@ -84,7 +82,7 @@ export function PreviewPanel({
         ) : status === 'waking' ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-zinc-400">
             <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
-            <p className="text-sm">正在从阿里云北京 OSS 恢复工作区并编译游戏…</p>
+            <p className="text-sm">正在从阿里云 OSS 恢复工作区并编译游戏…</p>
           </div>
         ) : status === 'sleeping' ? (
           <div className="flex h-full flex-col items-center justify-center gap-4 text-center">

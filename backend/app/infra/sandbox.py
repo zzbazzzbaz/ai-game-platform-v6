@@ -16,8 +16,6 @@ SANDBOX_CMD_ERR_TAIL_CHARS = 1500
 
 
 class SandboxClient:
-    """阿里云北京 Agent Sandbox (E2B 兼容协议) 底层驱动。"""
-
     def __init__(self) -> None:
         self.template = settings.e2b_template
         self.platform_timeout = settings.sandbox_platform_timeout_seconds
@@ -39,7 +37,6 @@ class SandboxClient:
             raise SandboxInfraError(f"创建沙盒失败: {err}") from err
 
     async def connect(self, sandbox_id: str) -> e2b.AsyncSandbox:
-        """连接已有沙盒并顺带刷新底层平台安全超时（默认 600s）。"""
         return await self.e2b.AsyncSandbox.connect(sandbox_id, timeout=self.platform_timeout)
 
     async def kill(self, sandbox_id: str) -> None:
@@ -77,7 +74,6 @@ class SandboxClient:
         *,
         timeout: float = SANDBOX_CMD_DEFAULT_TIMEOUT_SECONDS,
     ) -> bytes:
-        """从沙盒直接读取二进制文件内容（避免经过 stdout/base64 通道）。"""
         try:
             data = await sandbox.files.read(path, format="bytes", request_timeout=timeout)
             return bytes(data)

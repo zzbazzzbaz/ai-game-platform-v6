@@ -25,7 +25,7 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
         detail = data.detail;
       }
     } catch {
-      // ignore non-json error body
+      // non-json error body
     }
     throw new ApiError(detail, res.status);
   }

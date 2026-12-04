@@ -14,8 +14,6 @@ OSS_DELETE_BATCH_SIZE = 1000
 
 
 class OssClient:
-    """阿里云北京 OSS 客户端封装（负责工作区快照与部署归档包存取）。"""
-
     def __init__(self) -> None:
         auth = oss2.Auth(settings.oss_access_key_id, settings.oss_access_key_secret)
         self._bucket = oss2.Bucket(auth, settings.oss_endpoint, settings.oss_bucket)

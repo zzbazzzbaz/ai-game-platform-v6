@@ -47,8 +47,6 @@ def _resolve_skills_dir() -> Path:
 
 
 class GameAgentRuntime:
-    """组装全局复用的 Pydantic AI 游戏开发 Agent。"""
-
     def __init__(
         self,
         sandbox_client: SandboxClient,
