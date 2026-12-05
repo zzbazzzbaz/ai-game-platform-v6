@@ -12,7 +12,6 @@ from app.constants import INITIAL_CONVERSATION_TITLE
 from app.exceptions import NotFoundError
 from app.models.conversation import Conversation
 from app.models.game import Game
-from app.services.sandbox_manager import SandboxManager
 
 
 @dataclass(frozen=True)
@@ -25,10 +24,8 @@ class GameService:
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
-        sandbox_manager: SandboxManager,
     ) -> None:
         self._sessions = session_factory
-        self._sandbox_manager = sandbox_manager
 
     @staticmethod
     async def _fetch_owned_game(
@@ -87,11 +84,3 @@ class GameService:
             game = await self._fetch_owned_game(db, game_id, user_id)
             latest_convs = await self._get_latest_conversation_ids(db, [game.id])
             return GameSummary(game=game, default_conversation_id=latest_convs.get(game.id))
-
-    async def delete_game(self, game_id: uuid.UUID) -> None:
-        await self._sandbox_manager.cleanup_game(game_id)
-        async with self._sessions() as db:
-            target = await db.get(Game, game_id)
-            if target is not None:
-                await db.delete(target)
-                await db.commit()

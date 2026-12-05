@@ -5,15 +5,16 @@ import type { Deployment } from '@/types';
 export function useDeployStatus(gameId: string, onDeployed?: (url: string) => void) {
   const [deployments, setDeployments] = useState<Deployment[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [activatingId, setActivatingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
       const list = await deploymentsApi.list(gameId);
       setDeployments(list);
-      const latest = list[0];
-      if (latest?.status === 'deployed' && latest.url) {
-        onDeployed?.(latest.url);
+      const active = list.find((d) => d.is_active) ?? list[0];
+      if (active?.status === 'deployed' && active.url) {
+        onDeployed?.(active.url);
       }
     } catch {
       return;
@@ -47,12 +48,35 @@ export function useDeployStatus(gameId: string, onDeployed?: (url: string) => vo
     }
   }, [gameId]);
 
+  const activateVersion = useCallback(
+    async (deploymentId: string) => {
+      setActivatingId(deploymentId);
+      setError(null);
+      try {
+        const updated = await deploymentsApi.activate(gameId, deploymentId);
+        setDeployments((prev) =>
+          prev.map((d) => ({ ...d, is_active: d.id === updated.id })),
+        );
+        if (updated.url) {
+          onDeployed?.(updated.url);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '切换版本失败');
+      } finally {
+        setActivatingId(null);
+      }
+    },
+    [gameId, onDeployed],
+  );
+
   return {
     deployments,
     isDeploying,
     submitting,
+    activatingId,
     error,
     refresh,
     triggerDeploy,
+    activateVersion,
   };
 }

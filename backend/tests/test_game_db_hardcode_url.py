@@ -21,7 +21,7 @@ from app.agent.context import AgentDeps
 from app.agent.tools.get_database_url import get_database_url
 from app.config import settings
 from app.exceptions import NotFoundError
-from app.infra.cloudbase import CloudBaseClient
+from app.infra.fc import FcClient
 from app.infra.game_pg import GamePgClient
 from app.infra.pg_lock import PgAdvisoryLocker, game_advisory_lock_key, game_db_advisory_lock_key
 from app.models.game import Game
@@ -155,51 +155,12 @@ def test_get_database_url_tool_returns_raw_url() -> None:
     game_db_svc.ensure_database_url.assert_awaited_once_with(gid)
 
 
-def test_no_env_injection_in_sandbox_manager_or_cloudbase() -> None:
+def test_no_env_injection_in_sandbox_manager_or_fc() -> None:
     assert not hasattr(SandboxManager, "inject_env")
     assert not hasattr(constants, "ENV_KEY_DATABASE_URL")
 
-    captured: dict[str, object] = {}
-    client = CloudBaseClient.__new__(CloudBaseClient)
-
-    def fake_submit(server_name: str, zip_bytes: bytes, env_vars: dict[str, str]) -> str:
-        captured["server_name"] = server_name
-        captured["zip_bytes"] = zip_bytes
-        captured["env_vars"] = env_vars
-        return "2026-12-04T00:00:00Z"
-
-    client._submit_deploy_sync = fake_submit  # type: ignore[method-assign]
-    client._poll_ready_sync = MagicMock(return_value="https://demo.tcloudbase.app")  # type: ignore[method-assign]
-
-    async def run() -> str:
-        return await client.deploy_package(uuid.uuid4(), b"zip-bytes")
-
-    # 跳过外网 /api/health 探测，仅校验提交的 env_vars（使用 monkeypatch 风格的轻量替换）
-    import httpx
-
-    class _FakeResp:
-        status_code = 200
-
-    class _FakeAsyncClient:
-        def __init__(self, **_kwargs: object) -> None:
-            pass
-
-        async def __aenter__(self) -> _FakeAsyncClient:
-            return self
-
-        async def __aexit__(self, *_args: object) -> None:
-            return None
-
-        async def get(self, _url: str) -> _FakeResp:
-            return _FakeResp()
-
-    orig_async_client = httpx.AsyncClient
-    httpx.AsyncClient = _FakeAsyncClient  # type: ignore[misc]
-    try:
-        url = asyncio.run(run())
-    finally:
-        httpx.AsyncClient = orig_async_client  # type: ignore[misc]
-
-    assert url == "https://demo.tcloudbase.app"
-    assert captured["env_vars"] == {"PORT": "3000", "NODE_ENV": "production"}
-    assert "DATABASE_URL" not in captured["env_vars"]  # type: ignore[operator]
+    env_vars = FcClient.build_environment_variables()
+    assert env_vars["PORT"] == "3000"
+    assert env_vars["NODE_ENV"] == "production"
+    assert "/opt/nodejs24/bin" in env_vars["PATH"]
+    assert "DATABASE_URL" not in env_vars

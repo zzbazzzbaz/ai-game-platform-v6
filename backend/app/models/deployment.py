@@ -31,6 +31,8 @@ class Deployment(Base):
     )
     url: Mapped[str | None] = mapped_column(Text, nullable=True)
     archive_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fc_version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    runtime_host: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

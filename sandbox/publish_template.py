@@ -92,8 +92,8 @@ def _build_steps(urls: dict[str, str]) -> list[dict[str, Any]]:
         {
             "type": "RUN",
             "args": [
-                "sudo mkdir -p /opt/game-template /opt/sandbox /home/user/workspace && "
-                "sudo chown -R user:user /opt/game-template /opt/sandbox /home/user/workspace && "
+                "sudo mkdir -p /opt/game-template /opt/game-runtime /opt/sandbox /home/user/workspace && "
+                "sudo chown -R user:user /opt/game-template /opt/game-runtime /opt/sandbox /home/user/workspace && "
                 f"curl -fsSL {game} -o /tmp/game-template.tar.gz && "
                 "tar -xzf /tmp/game-template.tar.gz -C /opt/game-template && "
                 f"curl -fsSL {scripts} -o /tmp/scripts.tar.gz && "
@@ -103,6 +103,10 @@ def _build_steps(urls: dict[str, str]) -> list[dict[str, Any]]:
                 "npm config set registry https://registry.npmmirror.com && "
                 "npm ci --no-audit --no-fund && "
                 "npm run build && "
+                "cp package.json package-lock.json /opt/game-runtime/ && "
+                "cd /opt/game-runtime && "
+                "npm ci --omit=dev --no-audit --no-fund && "
+                "rm -f package.json package-lock.json && "
                 "npm cache clean --force && "
                 "rm -f /tmp/*.tar.gz"
             ],

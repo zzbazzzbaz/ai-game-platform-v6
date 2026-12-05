@@ -6,8 +6,8 @@ from app.agent.context import AgentDeps
 from app.exceptions import DeployBusyError
 
 
-async def deploy_cloudbase(ctx: RunContext[AgentDeps]) -> str:
-    """将当前游戏工作区编译校验后打包发布到腾讯云 CloudBase 云托管。"""
+async def deploy_game(ctx: RunContext[AgentDeps]) -> str:
+    """将当前游戏工作区编译、执行数据库迁移并打包发布到阿里云函数计算 FC 3.0 线上运行时。"""
     try:
         dep = await ctx.deps.deploy_service.trigger_deploy(
             ctx.deps.game_id, precheck_build=True
@@ -16,5 +16,5 @@ async def deploy_cloudbase(ctx: RunContext[AgentDeps]) -> str:
         return str(err)
 
     return (
-        f"已通过构建校验并提交 CloudBase 云托管异步部署任务（版本号: v{dep.seq}，状态: {dep.status}）。"
+        f"已通过构建与迁移校验并提交 FC 3.0 异步发布任务（版本号: v{dep.seq}，状态: {dep.status}）。"
     )

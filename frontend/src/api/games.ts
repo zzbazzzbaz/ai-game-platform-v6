@@ -9,8 +9,6 @@ export const gamesApi = {
       method: 'POST',
       body: JSON.stringify({ name }),
     }),
-  remove: (gameId: string) =>
-    requestJson<{ ok: boolean }>(`/api/games/${gameId}`, { method: 'DELETE' }),
   openSandbox: (gameId: string) =>
     requestJson<SandboxOpenResult>(`/api/games/${gameId}/open`, { method: 'POST' }),
   heartbeat: (gameId: string) =>

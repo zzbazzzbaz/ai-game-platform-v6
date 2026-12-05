@@ -10,6 +10,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_DEV = process.env.DEV_RELOAD === "1";
+const PLAY_PROXY_TOKEN = process.env.PLAY_PROXY_TOKEN || "";
 
 const app = express();
 app.disable("x-powered-by");
@@ -20,6 +21,15 @@ if (IS_DEV) {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Headers", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS");
+    next();
+  });
+}
+
+if (!IS_DEV && PLAY_PROXY_TOKEN) {
+  app.use((req, res, next) => {
+    if (req.headers["x-play-token"] !== PLAY_PROXY_TOKEN) {
+      return res.status(403).json({ error: "forbidden" });
+    }
     next();
   });
 }
@@ -81,6 +91,12 @@ if (IS_DEV) {
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: "*" },
+  allowRequest: (req, callback) => {
+    if (!IS_DEV && PLAY_PROXY_TOKEN && req.headers["x-play-token"] !== PLAY_PROXY_TOKEN) {
+      return callback("Forbidden", false);
+    }
+    callback(null, true);
+  },
 });
 
 io.on("connection", (socket) => {

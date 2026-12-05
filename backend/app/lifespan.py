@@ -7,8 +7,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.agent.runtime import GameAgentRuntime
-from app.infra.cloudbase import CloudBaseClient
 from app.infra.database import async_session_factory, close_db, engine
+from app.infra.fc import FcClient
 from app.infra.game_pg import GamePgClient
 from app.infra.observability import init_observability, shutdown_observability
 from app.infra.oss import OssClient
@@ -34,7 +34,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     oss_client = OssClient()
     sandbox_client = SandboxClient()
     game_pg_client = GamePgClient()
-    cloudbase_client = CloudBaseClient()
+    fc_client = FcClient()
 
     pg_locker = PgAdvisoryLocker(engine)
     auth_service = AuthService(async_session_factory)
@@ -45,12 +45,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     sandbox_scheduler = SandboxScheduler(sandbox_manager, pg_locker)
     game_db_service = GameDbService(game_pg_client, async_session_factory, pg_locker)
-    game_service = GameService(async_session_factory, sandbox_manager)
+    game_service = GameService(async_session_factory)
     deploy_service = DeployService(
         sandbox_manager,
         sandbox_client,
         oss_client,
-        cloudbase_client,
+        fc_client,
         async_session_factory,
         pg_locker,
     )

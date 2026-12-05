@@ -1,6 +1,6 @@
 # AI Game Platform V6
 
-基于 **FastAPI + Pydantic AI + 阿里云北京 Agent Sandbox (Lite) + 阿里云 OSS + 腾讯云 CloudBase** 重构的新一代全栈 AI 网页游戏创作平台。
+基于 **FastAPI + Pydantic AI + 阿里云北京 Agent Sandbox (Lite) + 阿里云 OSS + 阿里云函数计算 FC 3.0** 重构的新一代全栈 AI 网页游戏创作平台。
 
 ## 核心架构特性
 
@@ -10,7 +10,7 @@
   - 双路自动续签：前端工作台每 60s 心跳续签 + Agent 每次工具调用自动续签。
   - 到期回收：先将工作区打包直传北京 OSS，校验成功后再 `kill` 释放沙盒；下次访问自动从北京 OSS 极速恢复。
 - **官方原生 Pydantic AI 运行时**：直接采用 `VercelAIAdapter` (`manage_message_history='server'`) + `ModelMessagesTypeAdapter` + `pydantic-ai-harness` (`Coder`, `E2BSandbox`, `Skills`)，会话历史单表主键读取 `< 5ms`。
-- **四大核心底座**：游戏项目创建（`1:N` 多会话）、SSE 流式对话、香港 PostgreSQL 独立游戏库自动开通注入、腾讯云 CloudBase 云托管一键容器化部署（含版本部署历史记录）。
+- **四大核心底座**：游戏项目创建（`1:N` 多会话）、SSE 流式对话、PostgreSQL 独立游戏库自动开通注入、阿里云 FC 3.0 自定义运行时一键发布（多版本保留、任意已发布版本秒级切换，含发布历史记录）。
 
 ## 本地开发启动
 

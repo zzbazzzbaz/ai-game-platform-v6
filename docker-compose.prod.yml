@@ -29,6 +29,8 @@ services:
     image: 15688463267/ai-game-platform-v6-web:latest
     container_name: aigame-v6-web
     restart: always
+    environment:
+      PLAY_PROXY_TOKEN: "${PLAY_PROXY_TOKEN:-}"
     ports:
       - "127.0.0.1:18080:80"
     depends_on:

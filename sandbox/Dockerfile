@@ -19,11 +19,16 @@ RUN npm config set registry "${NPM_REGISTRY}" \
     && mkdir -p public \
     && npm ci --no-audit --no-fund \
     && npm run build \
+    && mkdir -p /opt/game-runtime \
+    && cp package.json package-lock.json /opt/game-runtime/ \
+    && cd /opt/game-runtime \
+    && npm ci --omit=dev --no-audit --no-fund \
+    && rm -f package.json package-lock.json \
     && npm cache clean --force
 
 COPY prepare-workspace.sh start-dev.sh /opt/sandbox/
 RUN chmod +x /opt/sandbox/*.sh \
     && mkdir -p /home/user/workspace \
-    && chown -R user:user /home/user/workspace /opt/game-template
+    && chown -R user:user /home/user/workspace /opt/game-template /opt/game-runtime
 
 EXPOSE 3000 49983

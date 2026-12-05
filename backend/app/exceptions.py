@@ -46,7 +46,7 @@ class SandboxInfraError(ServiceUnavailableError):
     pass
 
 
-class CloudBaseError(BadGatewayError):
+class RuntimeDeployError(BadGatewayError):
     pass
 
 

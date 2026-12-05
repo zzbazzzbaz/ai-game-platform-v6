@@ -21,7 +21,8 @@ from sqlalchemy.ext.asyncio import (
 
 from app.config import settings
 from app.constants import SANDBOX_SWEEP_JOB_ID
-from app.exceptions import DeployBusyError
+from app.exceptions import BadRequestError, DeployBusyError, RuntimeDeployError
+from app.infra.fc import FcPublishedVersion
 from app.infra.pg_lock import (
     SANDBOX_SWEEP_ADVISORY_LOCK_KEY,
     PgAdvisoryLocker,
@@ -35,6 +36,7 @@ from app.services.conversation_service import ConversationService
 from app.services.deploy_service import DeployService
 from app.services.sandbox_manager import SandboxManager
 from app.services.sandbox_scheduler import SandboxScheduler
+from app.utils.ids import game_sid
 
 
 @asynccontextmanager
@@ -401,16 +403,22 @@ def test_deploy_service_precheck_single_build_and_concurrent_lock() -> None:
 
             deploy_gate = asyncio.Event()
 
-            async def fake_deploy_package(_gid: uuid.UUID, _zip_bytes: bytes) -> str:
+            async def fake_publish_version(gid: uuid.UUID, _oss_key: str) -> FcPublishedVersion:
                 await deploy_gate.wait()
-                return "https://demo.tcloudbase.app"
+                return FcPublishedVersion(
+                    function_name=f"g-{game_sid(gid)}",
+                    version_id="1",
+                    url="https://g-mock-1.cn-beijing.fcapp.run",
+                    runtime_host="g-mock-1.cn-beijing.fcapp.run",
+                )
 
-            cloudbase = MagicMock()
-            cloudbase.deploy_package = AsyncMock(side_effect=fake_deploy_package)
+            fc_client = MagicMock()
+            fc_client.publish_version = AsyncMock(side_effect=fake_publish_version)
 
-            svc = DeployService(mgr, sbx_client, oss_client, cloudbase, session_factory, locker)
+            svc = DeployService(mgr, sbx_client, oss_client, fc_client, session_factory, locker)
+            svc._check_version_health = AsyncMock(return_value=None)  # type: ignore[method-assign]
 
-            # 1. precheck_build=True 时只唤醒一次、构建一次、打包读取一次，后台任务不再重复构建
+            # 1. precheck_build=True 时只唤醒一次、构建一次、迁移一次、打包读取一次，后台任务不再重复构建
             dep = await svc.trigger_deploy(game.id, precheck_build=True)
             assert dep.seq == 1
             assert dep.status == DeploymentStatus.DEPLOYING
@@ -422,20 +430,77 @@ def test_deploy_service_precheck_single_build_and_concurrent_lock() -> None:
             deploy_gate.set()
             await asyncio.gather(*list(svc._tasks))
 
-            # start-dev(1) + npm run build(1) + tar pack(1) + rm -f(1) = 4 次 run_cmd，仅 1 次 build
+            # start-dev(1) + npm run build(1) + npm run db:migrate(1) + deploy tar pack(1) + rm -f(1)
             build_calls = [
                 c for c in sbx_client.run_cmd.await_args_list if "npm run build" in c.args[1]
             ]
+            migrate_calls = [
+                c for c in sbx_client.run_cmd.await_args_list if "npm run db:migrate" in c.args[1]
+            ]
             assert len(build_calls) == 1
+            assert len(migrate_calls) == 1
             sbx_client.read_file_bytes.assert_awaited_once()
-            cloudbase.deploy_package.assert_awaited_once()
+            fc_client.publish_version.assert_awaited_once()
+            svc._check_version_health.assert_awaited_once_with(
+                "https://g-mock-1.cn-beijing.fcapp.run"
+            )
 
+            expected_public_url = f"https://{game_sid(game.id)}.{settings.play_domain}"
             async with session_factory() as db:
                 deps = (
                     await db.scalars(select(Deployment).where(Deployment.game_id == game.id))
                 ).all()
                 assert len(deps) == 1
                 assert deps[0].status == DeploymentStatus.DEPLOYED
-                assert deps[0].url == "https://demo.tcloudbase.app"
+                assert deps[0].url == expected_public_url
+                assert deps[0].fc_version == "1"
+                assert deps[0].runtime_host == "g-mock-1.cn-beijing.fcapp.run"
+                refreshed_game = await db.get(Game, game.id)
+                assert refreshed_game is not None
+                assert refreshed_game.runtime_host == "g-mock-1.cn-beijing.fcapp.run"
+                assert refreshed_game.public_url == expected_public_url
+
+            # 2. v2 健康检查失败时不应修改 Game.runtime_host，v1 仍保持生效
+            fc_client.publish_version = AsyncMock(
+                return_value=FcPublishedVersion(
+                    function_name=f"g-{game_sid(game.id)}",
+                    version_id="2",
+                    url="https://g-mock-2.cn-beijing.fcapp.run",
+                    runtime_host="g-mock-2.cn-beijing.fcapp.run",
+                )
+            )
+            svc._check_version_health = AsyncMock(  # type: ignore[method-assign]
+                side_effect=RuntimeDeployError("健康检查失败")
+            )
+            dep2 = await svc.trigger_deploy(game.id, precheck_build=False)
+            await asyncio.gather(*list(svc._tasks))
+            assert await svc.resolve_runtime_host(game_sid(game.id)) == "g-mock-1.cn-beijing.fcapp.run"
+
+            listed = await svc.list_deployments(game.id)
+            assert [d.seq for d in listed] == [2, 1]
+            assert listed[0].status == DeploymentStatus.FAILED
+            assert listed[1].is_active is True  # type: ignore[attr-defined]
+
+            # 切换到 FAILED 版本应被拒绝
+            with pytest.raises(BadRequestError):
+                await svc.activate_deployment(game.id, dep2.id)
+
+            # 发布 v3 成功后再回滚激活 v1
+            fc_client.publish_version = AsyncMock(
+                return_value=FcPublishedVersion(
+                    function_name=f"g-{game_sid(game.id)}",
+                    version_id="3",
+                    url="https://g-mock-3.cn-beijing.fcapp.run",
+                    runtime_host="g-mock-3.cn-beijing.fcapp.run",
+                )
+            )
+            svc._check_version_health = AsyncMock(return_value=None)  # type: ignore[method-assign]
+            await svc.trigger_deploy(game.id, precheck_build=False)
+            await asyncio.gather(*list(svc._tasks))
+            assert await svc.resolve_runtime_host(game_sid(game.id)) == "g-mock-3.cn-beijing.fcapp.run"
+
+            activated = await svc.activate_deployment(game.id, dep.id)
+            assert activated.is_active is True  # type: ignore[attr-defined]
+            assert await svc.resolve_runtime_host(game_sid(game.id)) == "g-mock-1.cn-beijing.fcapp.run"
 
     asyncio.run(scenario())

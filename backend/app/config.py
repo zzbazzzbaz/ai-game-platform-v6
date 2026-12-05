@@ -55,11 +55,26 @@ class Settings(BaseSettings):
     game_db_port: int
     game_db_sslmode: str
 
-    # CloudBase
-    tencent_secret_id: str
-    tencent_secret_key: str
-    tcb_env_id: str
-    tcb_region: str
+    # FC 3.0 游戏运行时
+    fc_region: str = "cn-beijing"
+    fc_endpoint: str = "fcv3.cn-beijing.aliyuncs.com"
+    fc_access_key_id: str = ""
+    fc_access_key_secret: str = ""
+    fc_role_arn: str = ""
+    fc_function_prefix: str = "g-"
+    fc_runtime: str = "custom.debian12"
+    fc_node_layer: str = "acs:fc:cn-beijing:official:layers/Nodejs24/versions/2"
+    fc_node_bin: str = "/opt/nodejs24/bin/node"
+    fc_cpu: float = 0.5
+    fc_memory_mb: int = 1024
+    fc_disk_mb: int = 512
+    fc_instance_concurrency: int = 100
+    fc_max_instances: int = 1
+    fc_timeout_seconds: int = 3600
+    fc_api_concurrency: int = 5
+    fc_healthcheck_timeout_seconds: int = 60
+    play_domain: str = "play.chatgqt.top"
+    play_proxy_token: str = ""
 
     # Observability (Langfuse)
     langfuse_public_key: str

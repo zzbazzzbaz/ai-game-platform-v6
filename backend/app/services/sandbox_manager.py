@@ -277,12 +277,3 @@ class SandboxManager:
             except Exception:
                 logger.exception("回收过期沙盒异常 game=%s", gid)
         return killed
-
-    async def cleanup_game(self, game_id: uuid.UUID) -> None:
-        async with self._locker.game_lock(game_id):
-            async with self._sessions() as db:
-                sandbox_id = await db.scalar(select(Game.sandbox_id).where(Game.id == game_id))
-            if sandbox_id:
-                await self.sandbox_client.kill(sandbox_id)
-            await self.oss.delete_prefix(self.oss.game_prefix(game_id))
-            await self._clear_sandbox_state(game_id, sandbox_id=sandbox_id)

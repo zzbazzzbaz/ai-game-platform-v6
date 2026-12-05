@@ -18,8 +18,10 @@ interface DeployDrawerProps {
   deployments: Deployment[];
   isDeploying: boolean;
   submitting: boolean;
+  activatingId: string | null;
   error: string | null;
   onTrigger: () => void;
+  onActivate: (deploymentId: string) => void;
 }
 
 export function DeployDrawer({
@@ -27,8 +29,10 @@ export function DeployDrawer({
   deployments,
   isDeploying,
   submitting,
+  activatingId,
   error,
   onTrigger,
+  onActivate,
 }: DeployDrawerProps) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -188,8 +192,15 @@ export function DeployDrawer({
                     key={dep.id}
                     className="rounded-xl border border-white/[0.07] bg-black/35 p-2.5 text-xs"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium text-zinc-200">版本 v{dep.seq}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium text-zinc-200">版本 v{dep.seq}</span>
+                        {dep.is_active && (
+                          <span className="rounded-md border border-emerald-400/25 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                            当前线上
+                          </span>
+                        )}
+                      </div>
                       {dep.status === 'deployed' ? (
                         <span className="inline-flex items-center gap-1 text-emerald-400">
                           <CheckCircle2 className="h-3.5 w-3.5" /> 已上线
@@ -204,8 +215,19 @@ export function DeployDrawer({
                         </span>
                       )}
                     </div>
-                    <div className="mt-1 text-[11px] text-zinc-500">
-                      {new Date(dep.created_at).toLocaleString('zh-CN')}
+                    <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-zinc-500">
+                      <span>{new Date(dep.created_at).toLocaleString('zh-CN')}</span>
+                      {dep.status === 'deployed' && !dep.is_active && (
+                        <button
+                          type="button"
+                          disabled={busy || Boolean(activatingId)}
+                          onClick={() => onActivate(dep.id)}
+                          className="inline-flex items-center gap-1 rounded-md border border-indigo-400/25 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-indigo-300 transition hover:bg-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {activatingId === dep.id && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
+                          <span>设为当前版本</span>
+                        </button>
+                      )}
                     </div>
                     {dep.error_message && (
                       <div className="mt-1.5 rounded-lg bg-red-500/10 p-2 text-[11px] text-red-300">

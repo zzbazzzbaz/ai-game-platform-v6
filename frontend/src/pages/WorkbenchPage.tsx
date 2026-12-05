@@ -186,8 +186,10 @@ export function WorkbenchPage({
             deployments={deploy.deployments}
             isDeploying={deploy.isDeploying}
             submitting={deploy.submitting}
+            activatingId={deploy.activatingId}
             error={deploy.error}
             onTrigger={() => void deploy.triggerDeploy()}
+            onActivate={(depId) => void deploy.activateVersion(depId)}
           />
         </div>
       </header>

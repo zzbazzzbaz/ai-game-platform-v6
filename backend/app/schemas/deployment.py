@@ -14,6 +14,8 @@ class DeploymentOut(BaseModel):
     seq: int
     status: DeploymentStatus | str
     url: str | None
+    fc_version: str | None = None
+    is_active: bool = False
     error_message: str | None
     created_at: datetime
     finished_at: datetime | None

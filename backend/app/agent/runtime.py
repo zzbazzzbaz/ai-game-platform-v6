@@ -14,7 +14,7 @@ from app.agent.capabilities.sandbox_renew import SandboxRenewCapability
 from app.agent.capabilities.step_persistence import StepPersistenceCapability
 from app.agent.context import AgentDeps
 from app.agent.prompts import SYSTEM_INSTRUCTIONS
-from app.agent.tools.deploy_cloudbase import deploy_cloudbase
+from app.agent.tools.deploy_game import deploy_game
 from app.agent.tools.get_database_url import get_database_url
 from app.config import settings
 from app.constants import DOCKER_SKILLS_DIR, SUPPORTED_LLM_PROVIDER
@@ -63,7 +63,7 @@ class GameAgentRuntime:
             self.model,
             deps_type=AgentDeps,
             instructions=SYSTEM_INSTRUCTIONS,
-            tools=[get_database_url, deploy_cloudbase],
+            tools=[get_database_url, deploy_game],
             capabilities=[
                 E2BSandbox(
                     client=sandbox_client.e2b,

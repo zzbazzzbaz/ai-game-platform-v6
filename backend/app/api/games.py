@@ -59,14 +59,6 @@ async def get_game(
     return _to_game_out(await game_service.get_game(game_id, user.id))
 
 
-@router.delete("/{game_id}", dependencies=[Depends(require_game_owner)])
-async def delete_game(
-    game_id: uuid.UUID, game_service: GameServiceDep
-) -> dict[str, bool]:
-    await game_service.delete_game(game_id)
-    return {"ok": True}
-
-
 @router.post(
     "/{game_id}/open",
     response_model=SandboxOpenOut,

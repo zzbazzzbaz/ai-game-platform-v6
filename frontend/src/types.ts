@@ -55,6 +55,8 @@ export interface Deployment {
   seq: number;
   status: 'deploying' | 'deployed' | 'failed' | string;
   url: string | null;
+  fc_version?: string | null;
+  is_active?: boolean;
   error_message: string | null;
   created_at: string;
   finished_at: string | null;

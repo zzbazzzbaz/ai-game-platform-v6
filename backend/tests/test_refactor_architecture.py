@@ -40,17 +40,17 @@ from app.exceptions import (
     AppError,
     BadGatewayError,
     BadRequestError,
-    CloudBaseError,
     ConflictError,
     DeployBusyError,
     GameDbProvisionError,
     NotFoundError,
+    RuntimeDeployError,
     SandboxInfraError,
     ServiceUnavailableError,
     UnauthorizedError,
     UnprocessableError,
 )
-from app.infra.cloudbase import CloudBaseClient
+from app.infra.fc import FcClient, FcPublishedVersion
 from app.infra.sandbox import SandboxClient
 from app.main import app
 from app.models import Base
@@ -160,7 +160,7 @@ def test_app_error_handler_maps_domain_exceptions_to_http_responses() -> None:
         (ServiceUnavailableError("unavail"), 503),
         (DeployBusyError("busy"), 409),
         (SandboxInfraError("sbx"), 503),
-        (CloudBaseError("cb"), 502),
+        (RuntimeDeployError("fc"), 502),
         (GameDbProvisionError("pg"), 502),
     ],
 )
@@ -350,10 +350,11 @@ def test_openapi_routes_and_orm_metadata_contract() -> None:
         "/api/conversations/{conversation_id}": ["delete", "get"],
         "/api/conversations/{conversation_id}/cancel": ["post"],
         "/api/games": ["get", "post"],
-        "/api/games/{game_id}": ["delete", "get"],
+        "/api/games/{game_id}": ["get"],
         "/api/games/{game_id}/conversations": ["get", "post"],
         "/api/games/{game_id}/database": ["post"],
         "/api/games/{game_id}/deployments": ["get", "post"],
+        "/api/games/{game_id}/deployments/{deployment_id}/activate": ["post"],
         "/api/games/{game_id}/heartbeat": ["post"],
         "/api/games/{game_id}/open": ["post"],
         "/api/health": ["get"],
@@ -424,7 +425,7 @@ def test_service_business_rules_with_mocked_sessions() -> None:
     with pytest.raises(UnauthorizedError, match="未登录或会话已过期"):
         asyncio.run(auth_svc.get_authenticated_user(None))
 
-    # 2. GameService 归属校验与删除编排
+    # 2. GameService 归属校验（已移除删除游戏功能）
     game_obj = MagicMock(
         id=game_id,
         user_id=user_id,
@@ -440,16 +441,11 @@ def test_service_business_rules_with_mocked_sessions() -> None:
     game_db = AsyncMock()
     game_db.get = AsyncMock(return_value=game_obj)
     sandbox_mgr = MagicMock()
-    sandbox_mgr.cleanup_game = AsyncMock()
-    game_svc = GameService(_make_session_factory(game_db), sandbox_mgr)
+    game_svc = GameService(_make_session_factory(game_db))
 
     with pytest.raises(NotFoundError, match="游戏项目不存在"):
         asyncio.run(game_svc.get_owned_game(game_id, other_user_id))
-
-    asyncio.run(game_svc.delete_game(game_id))
-    sandbox_mgr.cleanup_game.assert_awaited_once_with(game_id)
-    game_db.delete.assert_awaited_once_with(game_obj)
-    game_db.commit.assert_awaited_once()
+    assert not hasattr(game_svc, "delete_game")
 
     # 3. ConversationService 删除保底与首条消息自动命名
     conv_obj = MagicMock(
@@ -552,10 +548,75 @@ def test_sandbox_client_run_cmd_excludes_stderr_on_success_and_reads_bytes() -> 
         asyncio.run(client.read_file_bytes(sandbox, "/tmp/missing.tar.gz"))
 
 
-def test_cloudbase_health_check_raises_when_never_ready(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = CloudBaseClient.__new__(CloudBaseClient)
-    client._submit_deploy_sync = MagicMock(return_value="t0")  # type: ignore[method-assign]
-    client._poll_ready_sync = MagicMock(return_value="https://demo.tcloudbase.app")  # type: ignore[method-assign]
+def test_fc_client_publish_version_create_update_and_trigger_conflict() -> None:
+    from Tea.exceptions import TeaException
+
+    gid = uuid.uuid4()
+
+    def _make_mock_fc_client() -> tuple[FcClient, MagicMock]:
+        client = FcClient.__new__(FcClient)
+        client._sem = asyncio.Semaphore(5)
+        raw = MagicMock()
+        client._client = raw
+        return client, raw
+
+    # 1. 首次创建函数 + 设置实例上限 + 发布版本 + 创建触发器
+    fc1, raw1 = _make_mock_fc_client()
+    raw1.get_function.side_effect = TeaException(
+        {"code": "FunctionNotFound", "message": "not found", "data": {"statusCode": 404}}
+    )
+    pub_body = MagicMock(version_id="1")
+    pub_body.to_map.return_value = {"versionId": "1"}
+    raw1.publish_function_version.return_value = MagicMock(body=pub_body)
+    trig_body = MagicMock()
+    trig_body.to_map.return_value = {
+        "httpTrigger": {"urlInternet": "https://g-demo-abc.cn-beijing.fcapp.run"}
+    }
+    raw1.create_trigger.return_value = MagicMock(body=trig_body)
+
+    res1 = asyncio.run(fc1.publish_version(gid, "prefix/v1.zip"))
+    assert res1 == FcPublishedVersion(
+        function_name=fc1.function_name(gid),
+        version_id="1",
+        url="https://g-demo-abc.cn-beijing.fcapp.run",
+        runtime_host="g-demo-abc.cn-beijing.fcapp.run",
+    )
+    raw1.create_function.assert_called_once()
+    raw1.update_function.assert_not_called()
+    raw1.put_concurrency_config.assert_called_once()
+
+    # 2. 已存在函数 -> UpdateFunction；CreateTrigger 409 时回退 GetTrigger
+    fc2, raw2 = _make_mock_fc_client()
+    raw2.get_function.return_value = MagicMock()
+    pub_body2 = MagicMock(version_id="2")
+    pub_body2.to_map.return_value = {"versionId": "2"}
+    raw2.publish_function_version.return_value = MagicMock(body=pub_body2)
+    raw2.create_trigger.side_effect = TeaException(
+        {"code": "TriggerAlreadyExists", "message": "exists", "data": {"statusCode": 409}}
+    )
+    get_trig_body = MagicMock()
+    get_trig_body.to_map.return_value = {
+        "httpTrigger": {"urlInternet": "https://g-demo-def.cn-beijing.fcapp.run"}
+    }
+    raw2.get_trigger.return_value = MagicMock(body=get_trig_body)
+
+    res2 = asyncio.run(fc2.publish_version(gid, "prefix/v2.zip"))
+    assert res2.version_id == "2"
+    assert res2.runtime_host == "g-demo-def.cn-beijing.fcapp.run"
+    raw2.create_function.assert_not_called()
+    raw2.update_function.assert_called_once()
+    raw2.get_trigger.assert_called_once_with(fc2.function_name(gid), "v-2")
+
+
+def test_fc_health_check_and_internal_play_resolve(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = DeployService(
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+    )
 
     class _FailResp:
         status_code = 503
@@ -570,15 +631,33 @@ def test_cloudbase_health_check_raises_when_never_ready(monkeypatch: pytest.Monk
         async def __aexit__(self, *_args: object) -> None:
             return None
 
-        async def get(self, _url: str) -> _FailResp:
+        async def get(self, _url: str, headers: dict[str, str] | None = None) -> _FailResp:
+            assert headers is not None
             return _FailResp()
 
-    monkeypatch.setattr("app.infra.cloudbase.CLOUDBASE_HEALTH_CHECK_MAX_ATTEMPTS", 2)
-    monkeypatch.setattr("app.infra.cloudbase.CLOUDBASE_HEALTH_CHECK_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr("app.services.deploy_service.DEPLOY_HEALTHCHECK_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr("app.config.settings.fc_healthcheck_timeout_seconds", 0)
     monkeypatch.setattr(httpx, "AsyncClient", _FailAsyncClient)
 
-    with pytest.raises(CloudBaseError, match="HTTP 503"):
-        asyncio.run(client.deploy_package(uuid.uuid4(), b"zip-bytes"))
+    with pytest.raises(RuntimeDeployError, match="HTTP 503"):
+        asyncio.run(svc._check_version_health("https://g-demo-abc.cn-beijing.fcapp.run"))
+
+    # 内部网关解析路由：存在返回 200 + X-Fc-Host，不存在返回 403
+    client = TestClient(app)
+    mock_deploy = MagicMock()
+    mock_deploy.resolve_runtime_host = AsyncMock(
+        side_effect=lambda sid: "g-ok.cn-beijing.fcapp.run" if sid == "a" * 32 else None
+    )
+    app.dependency_overrides[get_deploy_service] = lambda: mock_deploy
+    try:
+        ok_res = client.get(f"/api/internal/play/resolve?sid={'a' * 32}")
+        assert ok_res.status_code == 200
+        assert ok_res.headers["x-fc-host"] == "g-ok.cn-beijing.fcapp.run"
+
+        miss_res = client.get(f"/api/internal/play/resolve?sid={'b' * 32}")
+        assert miss_res.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_run_detached_stream_completes_producer_on_early_disconnect() -> None:

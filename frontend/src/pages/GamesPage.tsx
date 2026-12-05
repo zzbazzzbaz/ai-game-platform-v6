@@ -8,8 +8,6 @@ import {
   LogOut,
   Plus,
   Sparkles,
-  Trash2,
-  X,
 } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { gamesApi } from '@/api/games';
@@ -91,8 +89,6 @@ export function GamesPage({ user, onSelectGame, onLogout }: GamesPageProps) {
   const [newName, setNewName] = useState('');
   const [creating, setCreating] = useState(false);
   const [creatingTemplate, setCreatingTemplate] = useState<string | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<Game | null>(null);
-  const [deleting, setDeleting] = useState(false);
 
   const loadGames = async () => {
     setLoading(true);
@@ -130,18 +126,6 @@ export function GamesPage({ user, onSelectGame, onLogout }: GamesPageProps) {
       onSelectGame(game, tpl.prompt);
     } finally {
       setCreatingTemplate(null);
-    }
-  };
-
-  const handleConfirmDelete = async () => {
-    if (!pendingDelete || deleting) return;
-    setDeleting(true);
-    try {
-      await gamesApi.remove(pendingDelete.id);
-      setGames((prev) => prev.filter((g) => g.id !== pendingDelete.id));
-      setPendingDelete(null);
-    } finally {
-      setDeleting(false);
     }
   };
 
@@ -318,22 +302,9 @@ export function GamesPage({ user, onSelectGame, onLogout }: GamesPageProps) {
 
                     {/* 卡片主体 */}
                     <div className="flex flex-1 flex-col justify-between p-4 pt-3.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <h3 className="line-clamp-1 text-base font-semibold text-zinc-100 transition group-hover:text-white">
-                          {g.name}
-                        </h3>
-                        <button
-                          type="button"
-                          title="删除作品"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setPendingDelete(g);
-                          }}
-                          className="rounded-lg p-1.5 text-zinc-500 opacity-0 transition group-hover:opacity-100 hover:bg-red-500/10 hover:text-red-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                      <h3 className="line-clamp-1 text-base font-semibold text-zinc-100 transition group-hover:text-white">
+                        {g.name}
+                      </h3>
 
                       <div className="mt-4 flex items-center justify-between border-t border-white/[0.06] pt-3 text-xs text-zinc-500">
                         <span className="inline-flex items-center gap-1">
@@ -368,54 +339,6 @@ export function GamesPage({ user, onSelectGame, onLogout }: GamesPageProps) {
           )}
         </section>
       </main>
-
-      {/* 自定义删除确认弹窗 */}
-      {pendingDelete && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-          onClick={() => !deleting && setPendingDelete(null)}
-        >
-          <div
-            className="w-full max-w-sm rounded-2xl border border-white/[0.1] bg-[#13131a] p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">删除游戏作品</h3>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setPendingDelete(null)}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="text-xs leading-relaxed text-zinc-400">
-              确定要删除「<span className="font-medium text-zinc-200">{pendingDelete.name}</span>
-              」吗？该作品的对话记录与已保存进度将被一并移除，无法恢复。
-            </p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setPendingDelete(null)}
-                className="rounded-xl border border-white/[0.08] bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-zinc-300 transition hover:bg-white/[0.08]"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => void handleConfirmDelete()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-red-500 disabled:opacity-50"
-              >
-                {deleting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>确认删除</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
