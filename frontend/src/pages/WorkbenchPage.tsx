@@ -154,7 +154,7 @@ export function WorkbenchPage({
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#09090d]">
-      <header className="flex h-13 shrink-0 items-center justify-between border-b border-white/[0.06] bg-[#101017]/95 px-4 backdrop-blur-xl">
+      <header className="relative z-30 flex h-13 shrink-0 items-center justify-between border-b border-white/[0.06] bg-[#101017]/95 px-4 backdrop-blur-xl">
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
